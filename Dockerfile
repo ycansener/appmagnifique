@@ -11,7 +11,6 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     APPMAGNIFIQUE_HOST=0.0.0.0 \
     APPMAGNIFIQUE_PROJECTS=[] \
     APPMAGNIFIQUE_DB=/data/appmagnifique.sqlite3
-VOLUME ["/data"]
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s \
     CMD python -m appmagnifique.healthcheck || exit 1
