@@ -2,6 +2,8 @@ import os
 import ssl
 import urllib.request
 
+from .config import listen_port
+
 
 def main():
     cert = os.environ.get("APPMAGNIFIQUE_TLS_CERT", "")
@@ -11,7 +13,7 @@ def main():
         # Trust the configured certificate; the loopback address may not be in its SAN.
         context.check_hostname = False
     scheme = "https" if cert else "http"
-    port = int(os.environ.get("APPMAGNIFIQUE_PORT", "8080"))
+    port = listen_port()
     with urllib.request.urlopen(f"{scheme}://127.0.0.1:{port}/health", context=context, timeout=3):
         pass
 

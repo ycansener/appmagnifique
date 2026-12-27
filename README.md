@@ -1,7 +1,7 @@
 # appmagnifique
 
-An open-source, self-hosted telemetry inbox for your services. Create projects
-in a small admin portal, assign ingestion secrets, and inspect incoming events
+An open-source, self-hosted telemetry inbox for your services. Configure projects
+and ingestion secrets through environment variables, and inspect incoming events
 in a project-filtered dashboard. No accounts with third-party providers,
 external databases, or Python packages are required.
 
@@ -13,6 +13,7 @@ Requires Python 3.11 or newer.
 git clone https://github.com/ycansener/appmagnifique.git
 cd appmagnifique
 $env:APPMAGNIFIQUE_ADMIN_PASSWORD = 'replace-with-a-unique-long-password'
+$env:APPMAGNIFIQUE_PROJECTS = '[{"my-service":"replace-with-a-unique-ingestion-secret"}]'
 python -m appmagnifique
 ```
 
@@ -20,17 +21,18 @@ On Linux/macOS:
 
 ```sh
 export APPMAGNIFIQUE_ADMIN_PASSWORD='replace-with-a-unique-long-password'
+export APPMAGNIFIQUE_PROJECTS='[{"my-service":"replace-with-a-unique-ingestion-secret"}]'
 python -m appmagnifique
 ```
 
 Open **http://localhost:8080** and sign in with the configured password.
-Create a project with your own secret (16–256 ASCII characters, no whitespace),
-or leave the secret blank to generate one. Save the secret when it is shown:
-only its SHA-256 hash is persisted, and it cannot be retrieved later.
+Projects are loaded from `APPMAGNIFIQUE_PROJECTS` on startup. The portal shows
+their ingestion endpoints but cannot create projects or change their credentials.
+Only secret hashes are persisted; the original secret is never returned by the API.
 
 ## Docker
 
-Copy `.env.example` to `.env`, set a strong admin password, then run:
+Copy `.env.example` to `.env`, set a strong admin password and project list, then run:
 
 ```sh
 docker compose up --build -d
@@ -40,16 +42,114 @@ The portal is published on localhost port 8080. The named `telemetry-data`
 volume preserves data across container updates and restarts. Do not run
 `docker compose down -v` unless you intend to erase that volume.
 
+## Deploy on Railway
+
+The root `Dockerfile` is ready for Railway's Dockerfile builder; no build or
+start-command override is required. The image listens on `0.0.0.0`, honors
+Railway's injected `PORT`, and includes a port-aware Docker health check.
+
+1. Create a Railway service from this GitHub repository. Railway detects the
+   root `Dockerfile` automatically; select the Dockerfile builder if necessary.
+2. Attach a **persistent volume mounted at `/data`**. Keep the service at **one
+   replica**: SQLite and in-memory admin sessions are single-instance.
+3. Add the following service variables, replacing the example passwords/secrets.
+   Enter JSON directly in Railway's variable editor, **without shell quotes**:
+
+   | Variable | Value |
+   | --- | --- |
+   | `APPMAGNIFIQUE_ADMIN_PASSWORD` | A unique password of at least 16 characters |
+   | `APPMAGNIFIQUE_PROJECTS` | `[{"my-service":"replace-with-a-unique-ingestion-secret"},{"another-service":"replace-with-a-different-ingestion-secret"}]` |
+   | `APPMAGNIFIQUE_TRUST_RAILWAY_PROXY` | `true` |
+   | `RAILWAY_RUN_UID` | `0` (Railway volumes are mounted as root) |
+
+4. Set the service's **health-check path to `/health`**, then deploy.
+5. Generate a Railway public domain in **Settings → Networking** and use its
+   **HTTPS** URL for the portal and ingestion. Leave the domain target port
+   aligned with Railway's `PORT`. Do not set `APPMAGNIFIQUE_PORT` unless you also
+   intentionally override that routing.
+
+No certificate files are needed on Railway: its public edge terminates TLS.
+`APPMAGNIFIQUE_TRUST_RAILWAY_PROXY=true` explicitly trusts its single
+`X-Forwarded-Proto: https` header and enables secure session cookies. This mode
+requires Railway's `RAILWAY_ENVIRONMENT_ID` to be present; it is not enabled
+automatically on other hosts. Railway's public network requires TLS; **do not
+enable a TCP proxy or expose a direct HTTP backend**. Private-network callers
+can forge proxy headers, so grant private-network access only to trusted services.
+Use your HTTPS public domain for ingestion, including from other Railway apps.
+
+The default image runs as UID 10001 outside Railway. Railway's documented
+`RAILWAY_RUN_UID=0` volume workaround overrides that user for this service.
+The database, event-metric catalogue, and dashboards all live under `/data`;
+without a volume they will be lost on redeploy. Configure volume backups and
+monitor disk use. Do not mount the volume during the image build or a pre-deploy
+command: it must be available to the running container.
+
+After changing `APPMAGNIFIQUE_PROJECTS`, deploy/restart to load the new snapshot.
+Use Railway's variable/secrets management; never commit production credentials.
+Deployment is configured through Railway's service settings rather than the
+deprecated `railway.json`/`railway.toml` format.
+
+References: [Railway Dockerfiles](https://docs.railway.com/builds/dockerfiles),
+[public networking](https://docs.railway.com/networking/public-networking/specs-and-limits),
+and [volume permissions](https://docs.railway.com/volumes#permissions).
+
+## Environment-managed projects
+
+`APPMAGNIFIQUE_PROJECTS` is a JSON **array of key/value objects**. The key is the
+project name and its value is the project's ingestion secret:
+
+```json
+[
+  {"my-service": "replace-with-a-unique-ingestion-secret"},
+  {"another-service": "replace-with-a-different-ingestion-secret"}
+]
+```
+
+A single JSON object mapping names to secrets is also accepted:
+
+```json
+{"my-service":"replace-with-a-unique-ingestion-secret"}
+```
+
+Names must be unique, trimmed strings of 1–100 characters without control
+characters. Secrets must be **distinct per project**, 16–256 printable ASCII
+characters without whitespace. Use high-entropy random secrets. Invalid JSON,
+duplicate names, duplicate secrets, and invalid values stop startup with a
+redacted configuration error. Missing configuration or `[]` accepts **no**
+telemetry; it never falls back to old database credentials.
+
+The environment is authoritative: adding a pair onboards a project, changing
+its value rotates its secret, and removing it disables ingestion. Changes take
+effect after restart/redeploy. Existing project IDs are preserved by exact name,
+along with their events, metric catalogue, and dashboard panels. Removed
+projects remain visible as disabled history; their stored credential is cleared.
+Adding the same name again reactivates the original project and history.
+Renaming a key creates a new project and disables the old one; names are
+case-sensitive. Existing databases with duplicate names must be disambiguated
+before migration; the service will not silently choose an owner.
+Names that conflict with another project's ID are also rejected.
+
+For an existing installation, include each existing project name in the variable
+before upgrading to keep it enabled. Project creation, rename, pause, deletion,
+and secret-rotation admin endpoints now return `409` because onboarding is
+managed externally. The portal remains available for dashboards and telemetry.
+
+Each secret grants **ingestion only into its own project**. It cannot ingest
+into another project's name/ID, access the admin API, or create projects.
+The project is selected by the URL and authenticated against that project's
+environment credential; request-body fields never override project ownership.
+
 ## Send telemetry
 
-Use the project ID and secret shown in the portal. **Ingestion requires HTTPS**:
+Use the project ID shown in the portal **or its URL-encoded name**, and the
+secret from your environment configuration. **Ingestion requires HTTPS**:
 first configure native TLS or a trusted TLS reverse proxy as described below.
 The default HTTP listener still serves the local admin portal and health check,
 but rejects ingestion with `403` and stores nothing. It never redirects telemetry
 requests, since a redirect cannot protect credentials already sent over HTTP.
 
 ```sh
-curl https://telemetry.example.com/v1/projects/PROJECT_ID/telemetry \
+curl https://telemetry.example.com/v1/projects/my-service/telemetry \
   -H 'Content-Type: application/json' \
   -H 'Authorization: Bearer YOUR_PROJECT_SECRET' \
   -d '{"type":"request.completed","payload":{"status":200,"duration_ms":42},"client_id":"device-123","client_public_key":"YOUR_PUBLIC_KEY","timestamp":"2026-12-27T08:00:00Z"}'
@@ -59,7 +159,7 @@ PowerShell:
 
 ```powershell
 Invoke-RestMethod -Method Post `
-  -Uri 'https://telemetry.example.com/v1/projects/PROJECT_ID/telemetry' `
+  -Uri 'https://telemetry.example.com/v1/projects/my-service/telemetry' `
   -Headers @{ Authorization = 'Bearer YOUR_PROJECT_SECRET' } `
   -ContentType 'application/json' `
   -Body '{"type":"request.completed","payload":{"status":200,"duration_ms":42},"client_id":"device-123","client_public_key":"YOUR_PUBLIC_KEY","timestamp":"2026-12-27T08:00:00Z"}'
@@ -96,9 +196,9 @@ today (UTC), active projects, and the most recent arrivals. Filter the stream
 by project and exact event type; load older events with cursor pagination.
 Expand any event to see its payload, client ID, and client public key.
 Refresh explicitly to fetch new arrivals.
-You can rename, pause/re-enable, rotate credentials, or permanently delete
-projects and their telemetry. Rotating a secret immediately invalidates the
-previous credential without deleting events.
+Manage project onboarding and credentials in the environment, not the portal.
+On the next restart, a rotated secret invalidates the previous credential
+without deleting events.
 
 ## Custom dashboard pages
 
@@ -187,13 +287,16 @@ hard-coded application records:
 | Variable | Default |
 | --- | --- |
 | `APPMAGNIFIQUE_ADMIN_PASSWORD` | Required, at least 16 characters |
-| `APPMAGNIFIQUE_HOST` | `127.0.0.1` (Docker: `0.0.0.0`) |
-| `APPMAGNIFIQUE_PORT` | `8080` |
+| `APPMAGNIFIQUE_PROJECTS` | `[]`; authoritative project name/secret pairs |
+| `APPMAGNIFIQUE_HOST` | `127.0.0.1` (Docker/Railway: `0.0.0.0`) |
+| `APPMAGNIFIQUE_PORT` | Overrides `PORT`, then defaults to `8080` |
+| `PORT` | Railway-injected HTTP listening port |
 | `APPMAGNIFIQUE_DB` | `data/appmagnifique.sqlite3` (Docker: `/data/appmagnifique.sqlite3`) |
 | `APPMAGNIFIQUE_SECURE_COOKIE` | `false`; use `true` behind HTTPS |
 | `APPMAGNIFIQUE_TLS_CERT` | Empty; PEM certificate/full-chain file for native HTTPS |
 | `APPMAGNIFIQUE_TLS_KEY` | Empty; matching PEM private key file for native HTTPS |
 | `APPMAGNIFIQUE_TRUSTED_PROXIES` | Empty; comma-separated exact proxy IP addresses |
+| `APPMAGNIFIQUE_TRUST_RAILWAY_PROXY` | `false`; explicitly trust Railway's HTTPS edge headers |
 
 `.env` is read by Docker Compose, **not** by the Python application. For native
 execution, export variables in your shell or service manager.
@@ -209,8 +312,8 @@ columns; historical telemetry is preserved and has `null` client metadata.
 
 Admin sessions expire after eight hours and are kept in memory; restarting
 the service signs everyone out. Changing the admin password requires a service
-restart and does not affect ingestion secrets. Project changes take effect
-without a restart. Secrets are bearer credentials: use generated secrets or
+restart and does not affect ingestion secrets. Environment project changes also
+require a restart. Secrets are bearer credentials: use generated secrets or
 similarly high-entropy values, not memorable passwords.
 
 ## HTTPS setup

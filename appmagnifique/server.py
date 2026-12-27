@@ -18,9 +18,10 @@ from datetime import datetime, timezone
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import dashboards
+from .config import listen_port, load_projects
 
 
 MAX_BODY = 256 * 1024
@@ -76,6 +77,29 @@ class Store:
                     db.execute(f"ALTER TABLE telemetry ADD COLUMN {column} TEXT")
             dashboards.initialize(db)
 
+    def sync_projects(self, projects):
+        credentials = {}
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            for name, secret in projects.items():
+                rows = db.execute("SELECT id FROM projects WHERE name = ?", (name,)).fetchall()
+                if len(rows) > 1:
+                    raise ValueError("Existing project names are ambiguous. Give projects unique names before using environment onboarding.")
+                collision = db.execute("SELECT id FROM projects WHERE id = ? AND name != ?", (name, name)).fetchone()
+                if collision:
+                    raise ValueError("A configured project name conflicts with another project's ID. Choose a different name.")
+                project_id = rows[0]["id"] if rows else secrets.token_hex(16)
+                digest = secret_hash(secret)
+                db.execute("""INSERT INTO projects (id, name, secret_hash, enabled, created_at)
+                    VALUES (?, ?, ?, 1, ?)
+                    ON CONFLICT(id) DO UPDATE SET secret_hash = excluded.secret_hash, enabled = 1""",
+                           (project_id, name, digest, now()))
+                credentials[project_id] = digest
+            for row in db.execute("SELECT id FROM projects").fetchall():
+                if row["id"] not in credentials:
+                    db.execute("UPDATE projects SET enabled = 0, secret_hash = '' WHERE id = ?", (row["id"],))
+        return credentials
+
     @contextmanager
     def connect(self):
         db = sqlite3.connect(self.path, timeout=10)
@@ -91,13 +115,16 @@ class Store:
 class Server(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, address, store, password, secure_cookie=False, trusted_proxies=(), tls_context=None):
+    def __init__(self, address, store, password, secure_cookie=False, trusted_proxies=(), tls_context=None,
+                 projects=None, trust_railway_proxy=False):
         self.trusted_proxies = {ipaddress.ip_address(value) for value in trusted_proxies}
         self.tls_context = tls_context
+        self.trust_railway_proxy = trust_railway_proxy
+        self.project_credentials = store.sync_projects(projects) if projects is not None else None
         super().__init__(address, Handler)
         self.store = store
         self.password_hash = secret_hash(password)
-        self.secure_cookie = secure_cookie or tls_context is not None
+        self.secure_cookie = secure_cookie or tls_context is not None or trust_railway_proxy
         self.sessions = {}
         self.login_attempts = {}
         self.auth_lock = threading.Lock()
@@ -141,7 +168,7 @@ class Handler(BaseHTTPRequestHandler):
             return True
         protocols = self.headers.get_all("X-Forwarded-Proto", [])
         return (
-            ipaddress.ip_address(self.client_address[0]) in self.server.trusted_proxies
+            (self.server.trust_railway_proxy or ipaddress.ip_address(self.client_address[0]) in self.server.trusted_proxies)
             and len(protocols) == 1
             and protocols[0].strip().lower() == "https"
         )
@@ -298,9 +325,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, (STATIC / file).read_bytes(), content_type=content_type)
         if method == "POST" and path == "/api/login":
             return self.login()
-        ingest = re.fullmatch(r"/v1/projects/([a-f0-9]{32})/telemetry", path)
+        ingest = re.fullmatch(r"/v1/projects/([^/]+)/telemetry", path)
         if method == "POST" and ingest:
-            return self.ingest(ingest[1])
+            return self.ingest(unquote(ingest[1]))
         if not path.startswith("/api/"):
             raise APIError(404, "Not found.")
         token, session = self.session(mutate=method != "GET")
@@ -389,7 +416,8 @@ class Handler(BaseHTTPRequestHandler):
                 FROM projects p LEFT JOIN telemetry t ON t.project_id = p.id
                 GROUP BY p.id ORDER BY p.created_at DESC, p.id
             """, (datetime.now(timezone.utc).date().isoformat(),)).fetchall()
-        self.reply(200, {"projects": [dict(row) for row in rows]})
+        self.reply(200, {"projects": [dict(row) for row in rows],
+                         "management": "environment" if self.server.project_credentials is not None else "portal"})
 
     def get_secret(self, data):
         value = data.get("secret")
@@ -406,6 +434,8 @@ class Handler(BaseHTTPRequestHandler):
         return name.strip()
 
     def create_project(self):
+        if self.server.project_credentials is not None:
+            raise APIError(409, "Projects are managed through APPMAGNIFIQUE_PROJECTS. Update it and restart the service.")
         data = self.body()
         name, secret = self.get_name(data), self.get_secret(data)
         project_id = secrets.token_hex(16)
@@ -415,6 +445,8 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(201, {"id": project_id, "name": name, "secret": secret})
 
     def update_project(self, project_id, rotate):
+        if self.server.project_credentials is not None:
+            raise APIError(409, "Projects are managed through APPMAGNIFIQUE_PROJECTS. Update it and restart the service.")
         if rotate and self.command != "POST":
             raise APIError(405, "Use POST to rotate a secret.")
         if not rotate and self.command not in ("PATCH", "DELETE"):
@@ -450,11 +482,17 @@ class Handler(BaseHTTPRequestHandler):
         with self.server.store.connect() as db:
             # Hold a write transaction so disabling/deleting/rotating cannot race an insert.
             db.execute("BEGIN IMMEDIATE")
-            project = db.execute("SELECT secret_hash, enabled FROM projects WHERE id = ?", (project_id,)).fetchone()
-            expected = project["secret_hash"] if project else "0" * 64
+            project = db.execute("SELECT id, secret_hash, enabled FROM projects WHERE id = ?", (project_id,)).fetchone()
+            if project is None:
+                matches = db.execute("SELECT id, secret_hash, enabled FROM projects WHERE name = ?", (project_id,)).fetchall()
+                project = matches[0] if len(matches) == 1 else None
+            managed = self.server.project_credentials
+            expected = (managed.get(project["id"], "0" * 64) if managed is not None
+                        else project["secret_hash"]) if project else "0" * 64
             valid = hmac.compare_digest(secret_hash(supplied), expected)
-            if not project or not valid or not project["enabled"]:
+            if not project or not valid or not project["enabled"] or (managed is not None and project["id"] not in managed):
                 raise APIError(401, "Unknown, disabled, or unauthorized project.")
+            project_id = project["id"]
             data = self.body()
             event_type = data.get("event_type", data.get("type"))
             if "type" in data and "event_type" in data and data["type"] != data["event_type"]:
@@ -525,11 +563,18 @@ def main():
     password = os.environ.get("APPMAGNIFIQUE_ADMIN_PASSWORD", "")
     if len(password) < 16:
         raise SystemExit("Set APPMAGNIFIQUE_ADMIN_PASSWORD to at least 16 characters.")
-    host = os.environ.get("APPMAGNIFIQUE_HOST", "127.0.0.1")
-    port = int(os.environ.get("APPMAGNIFIQUE_PORT", "8080"))
+    host = os.environ.get("APPMAGNIFIQUE_HOST", "0.0.0.0" if os.environ.get("RAILWAY_ENVIRONMENT_ID") else "127.0.0.1")
+    port = listen_port()
     path = os.environ.get("APPMAGNIFIQUE_DB", "data/appmagnifique.sqlite3")
     secure = os.environ.get("APPMAGNIFIQUE_SECURE_COOKIE", "false").lower() == "true"
     proxies = [value.strip() for value in os.environ.get("APPMAGNIFIQUE_TRUSTED_PROXIES", "").split(",") if value.strip()]
+    try:
+        projects = load_projects(os.environ.get("APPMAGNIFIQUE_PROJECTS", "[]"))
+    except ValueError as error:
+        raise SystemExit(str(error)) from None
+    railway_proxy = os.environ.get("APPMAGNIFIQUE_TRUST_RAILWAY_PROXY", "false").lower() == "true"
+    if railway_proxy and not os.environ.get("RAILWAY_ENVIRONMENT_ID"):
+        raise SystemExit("APPMAGNIFIQUE_TRUST_RAILWAY_PROXY requires a Railway deployment.")
     cert = os.environ.get("APPMAGNIFIQUE_TLS_CERT", "")
     key = os.environ.get("APPMAGNIFIQUE_TLS_KEY", "")
     context = None
@@ -540,7 +585,7 @@ def main():
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(cert, key)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    server = Server((host, port), Store(path), password, secure, proxies, context)
+    server = Server((host, port), Store(path), password, secure, proxies, context, projects, railway_proxy)
     logging.info("Listening on %s://%s:%s", "https" if context else "http", *server.server_address)
     try:
         server.serve_forever()

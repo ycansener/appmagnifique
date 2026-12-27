@@ -17,6 +17,7 @@ from unittest.mock import patch
 
 from appmagnifique.healthcheck import main as healthcheck
 from appmagnifique import dashboards
+from appmagnifique.config import listen_port, load_projects
 from appmagnifique.server import MAX_BODY, Server, Store
 
 
@@ -391,6 +392,101 @@ class ServerTests(unittest.TestCase):
         self.assertNotIn("/unrelated", fields)
         self.server.store = Store(self.path)
         self.assertEqual(self.request("GET", f"/api/projects/{first['id']}/event-types")[1]["event_types"], types)
+
+    def test_environment_project_configuration_validation(self):
+        projects = {"App one": "unique-secret-for-app-one", "App two": "unique-secret-for-app-two"}
+        self.assertEqual(load_projects(json.dumps(projects)), projects)
+        self.assertEqual(load_projects(json.dumps([{key: value} for key, value in projects.items()])), projects)
+        self.assertEqual(load_projects("[]"), {})
+        self.assertEqual(load_projects("{}"), {})
+        for invalid in ("", "null", '"string"', "{", '[["App","secret-value-123456"]]',
+                        '[{"App":"secret-value-123456"},{"App":"another-secret-123456"}]',
+                        '{"App":"secret-value-123456","App":"another-secret-123456"}',
+                        '[{"App":"secret-value-123456","Other":"another-secret-123456"}]',
+                        '{"App":"secret-value-123456","Other":"secret-value-123456"}',
+                        '{" App":"secret-value-123456"}', '{"App":"short"}',
+                        '{"App":null}', '{"App":"secret with whitespace"}', '{"":"secret-value-123456"}',
+                        '{"App":"secret-\\u0000-value-123456"}'):
+            with self.assertRaises(ValueError) as error:
+                load_projects(invalid)
+            self.assertNotIn("secret-value-123456", str(error.exception))
+
+    def test_environment_credentials_isolate_projects_and_ignore_body_project(self):
+        self.login()
+        secrets_by_name = {"App one": "unique-secret-for-app-one", "App two": "unique-secret-for-app-two"}
+        self.server.project_credentials = self.store.sync_projects(secrets_by_name)
+        response = self.request("GET", "/api/projects")[1]
+        self.assertEqual(response["management"], "environment")
+        projects = {row["name"]: row for row in response["projects"]}
+        first = {**projects["App one"], "secret": secrets_by_name["App one"]}
+        second = {**projects["App two"], "secret": secrets_by_name["App two"]}
+        self.assertEqual(self.ingest(first)[0], 201)
+        self.assertEqual(self.ingest(second)[0], 201)
+        self.assertEqual(self.ingest(second, secret=first["secret"])[0], 401)
+        self.assertEqual(self.ingest(first, secret=second["secret"])[0], 401)
+        self.assertEqual(self.ingest({**first, "id": "App%20one"})[0], 201)
+        self.assertEqual(self.ingest(first, {"type": "request", "payload": {"project_id": second["id"]},
+                                           "project_id": second["id"], "project": "App two"})[0], 201)
+        events = self.request("GET", "/api/telemetry")[1]["events"]
+        self.assertEqual(events[0]["project_id"], first["id"])
+        self.assertEqual(len([event for event in events if event["project_id"] == second["id"]]), 1)
+        with self.store.connect() as db:
+            db.execute("UPDATE projects SET secret_hash = ? WHERE id = ?", ("tampered", first["id"]))
+        self.assertEqual(self.ingest(first)[0], 201)
+        self.cookie, self.csrf = "", ""
+        self.assertEqual(self.request("GET", "/api/telemetry",
+                                      headers={"Authorization": "Bearer " + first["secret"]})[0], 401)
+
+    def test_environment_sync_rotation_removal_and_existing_data_preservation(self):
+        self.login()
+        project = self.project(name="App")
+        self.ingest(project)
+        page = self.dashboard()
+        self.graph(page, project)
+        self.server.project_credentials = self.store.sync_projects({"App": "new-project-secret-123456"})
+        self.assertEqual(self.ingest(project)[0], 401)
+        self.assertEqual(self.ingest(project, secret="new-project-secret-123456")[0], 201)
+        self.assertEqual(self.request("GET", "/api/projects")[1]["projects"][0]["id"], project["id"])
+        self.assertEqual(self.request("POST", "/api/projects", {"name": "Forbidden"})[0], 409)
+        self.assertEqual(self.request("PATCH", f"/api/projects/{project['id']}", {"enabled": False})[0], 409)
+        self.assertEqual(self.request("POST", f"/api/projects/{project['id']}/secret", {})[0], 409)
+        self.assertEqual(self.request("DELETE", f"/api/projects/{project['id']}")[0], 409)
+        self.server.project_credentials = self.store.sync_projects({})
+        self.assertEqual(self.ingest(project, secret="new-project-secret-123456")[0], 401)
+        self.assertEqual(len(self.request("GET", "/api/telemetry")[1]["events"]), 2)
+        self.assertEqual(len(self.request("GET", f"/api/dashboards/{page['id']}")[1]["panels"]), 1)
+        with self.store.connect() as db:
+            self.assertEqual(db.execute("SELECT secret_hash FROM projects WHERE id = ?", (project["id"],)).fetchone()[0], "")
+        self.server.store = Store(self.path)
+        self.server.project_credentials = self.server.store.sync_projects({"App": "restored-project-secret-123456"})
+        self.assertEqual(self.request("GET", "/api/projects")[1]["projects"][0]["id"], project["id"])
+        self.assertEqual(self.ingest(project, secret="restored-project-secret-123456")[0], 201)
+
+    def test_environment_sync_is_atomic_on_ambiguous_names(self):
+        self.login()
+        first = self.project(name="Same name")
+        self.project(name="Same name")
+        with self.assertRaises(ValueError):
+            self.store.sync_projects({"New app": "new-project-secret-123456", "Same name": "unique-project-secret-123456"})
+        self.assertEqual(len(self.request("GET", "/api/projects")[1]["projects"]), 2)
+        self.assertEqual(self.ingest(first)[0], 201)
+        with self.assertRaises(ValueError):
+            self.store.sync_projects({first["id"]: "unique-project-secret-123456"})
+
+    def test_railway_proxy_requires_https_header_and_secure_cookies(self):
+        self.server.trusted_proxies = set()
+        self.server.trust_railway_proxy = True
+        self.login()
+        project = self.project()
+        self.assertEqual(self.ingest(project)[0], 201)
+        path = f"/v1/projects/{project['id']}/telemetry"
+        for proto in ("", "http", "https,http"):
+            self.assertEqual(self.request("POST", path, {"payload": {}},
+                                          {"X-Forwarded-Proto": proto, "Authorization": "Bearer " + project["secret"]})[0], 403)
+        with patch.dict(os.environ, {"APPMAGNIFIQUE_PORT": "", "PORT": "9876"}):
+            self.assertEqual(listen_port(), 9876)
+            with patch.dict(os.environ, {"APPMAGNIFIQUE_PORT": "8765"}):
+                self.assertEqual(listen_port(), 8765)
 
     def test_dashboard_pages_panels_and_layout_persist(self):
         self.login()

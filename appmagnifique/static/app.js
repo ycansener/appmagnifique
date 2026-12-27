@@ -73,7 +73,13 @@ function revealSecret(projectId, secret) {
 }
 
 async function loadProjects() {
-  const { projects } = await api("/api/projects");
+  const { projects, management } = await api("/api/projects");
+  const managed = management === "environment";
+  $("project-form").hidden = managed;
+  $("project-management-note").textContent = managed
+    ? "Projects and secrets are managed through APPMAGNIFIQUE_PROJECTS. Update the environment variable and restart to apply changes."
+    : "Only registered, enabled projects can send telemetry.";
+  if (managed) clearSecret();
   projectList = projects;
   $("total").textContent = projects.reduce((sum, p) => sum + p.event_count, 0).toLocaleString();
   $("today").textContent = projects.reduce((sum, p) => sum + p.events_today, 0).toLocaleString();
@@ -92,7 +98,12 @@ async function loadProjects() {
     id.append(element("code", project.id));
     info.append(id);
     const actions = element("div", "", "actions");
-    actions.append(
+    if (managed) {
+      const endpoint = new URL(`/v1/projects/${project.id}/telemetry`, location.origin);
+      endpoint.protocol = "https:";
+      info.append(element("p", "Ingestion endpoint"), element("code", endpoint.href));
+      actions.append(element("span", project.enabled ? "Environment-managed" : "Not configured · history retained", "muted"));
+    } else actions.append(
       action("Rename", async () => {
         const name = prompt("Project name", project.name);
         if (name === null) return;
@@ -118,7 +129,9 @@ async function loadProjects() {
     row.append(info, actions);
     $("projects").append(row);
   }
-  if (!projects.length) $("projects").append(element("p", "No projects yet. Create one above to start ingesting.", "empty"));
+  if (!projects.length) $("projects").append(element("p", managed
+    ? "No projects configured. Add name/secret pairs to APPMAGNIFIQUE_PROJECTS and restart."
+    : "No projects yet. Create one above to start ingesting.", "empty"));
   $("project-filter").value = projects.some((p) => p.id === selected) ? selected : "";
 }
 

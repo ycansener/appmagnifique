@@ -12,6 +12,7 @@ async function main() {
   const temp = await mkdtemp(path.join(os.tmpdir(), "appmagnifique-browser-"));
   const root = path.resolve(__dirname, "..");
   const password = "browser-test-admin-password";
+  const projectSecret = "browser-project-environment-secret";
   let server;
   let browser;
   let page;
@@ -31,7 +32,7 @@ async function main() {
       "from appmagnifique.server import Server, Store",
       "context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)",
       `context.load_cert_chain(${JSON.stringify(cert)}, ${JSON.stringify(key)})`,
-      `s = Server(('127.0.0.1', 0), Store(${JSON.stringify(path.join(temp, "db.sqlite3"))}), '${password}', tls_context=context)`,
+      `s = Server(('127.0.0.1', 0), Store(${JSON.stringify(path.join(temp, "db.sqlite3"))}), '${password}', tls_context=context, projects={'Browser project': '${projectSecret}', 'Other project': 'other-project-environment-secret'})`,
       "print(s.server_port, flush=True)",
       "s.serve_forever()",
     ].join("; ");
@@ -72,12 +73,11 @@ async function main() {
     await page.getByLabel("Admin password").fill(password);
     await page.getByRole("button", { name: "Sign in", exact: true }).click();
     await page.locator("#portal").waitFor({ state: "visible" });
-    await page.getByLabel("Project name", { exact: true }).fill("Browser project");
-    await page.getByRole("button", { name: "Create project", exact: true }).click();
-    await page.locator("#credential").waitFor({ state: "visible" });
-    const endpoint = await page.locator("#new-endpoint").inputValue();
-    const secret = await page.locator("#new-secret").inputValue();
-    assert.ok(secret.length >= 16);
+    await page.getByText("Environment-managed", { exact: true }).first().waitFor();
+    assert.equal(await page.locator("#project-form").isVisible(), false);
+    assert.equal(await page.getByRole("button", { name: "Rotate secret", exact: true }).count(), 0);
+    const endpoint = `${base}/v1/projects/Browser%20project/telemetry`;
+    const secret = projectSecret;
     assert.ok(endpoint.startsWith("https://"));
     const ingest = await request(endpoint, {
       method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${secret}` },
@@ -85,8 +85,6 @@ async function main() {
         client_id: "browser-client", client_public_key: "browser-public-key", timestamp: "2026-12-27T08:00:00Z" }),
     });
     assert.equal(ingest.statusCode, 201);
-    await page.getByRole("button", { name: "I’ve saved it" }).click();
-    assert.equal(await page.locator("#new-secret").inputValue(), "");
     await page.getByRole("button", { name: "Refresh", exact: true }).click();
     await page.locator("#events summary").waitFor();
     assert.equal(await page.locator("#total").textContent(), "1");
@@ -112,6 +110,7 @@ async function main() {
     for (const chartType of ["bar", "line", "area", "pie", "table", "stat"]) {
       console.log(`Checking ${chartType} dashboard panel.`);
       await page.getByRole("button", { name: "Add graph", exact: true }).click();
+      await page.getByLabel("Graph project", { exact: true }).selectOption({ label: "Browser project" });
       await page.waitForFunction(() => !document.getElementById("save-panel").disabled);
       await page.getByLabel("Graph title", { exact: true }).fill(`${chartType} duration`);
       await page.getByLabel("Graph type", { exact: true }).selectOption(chartType);
@@ -160,9 +159,8 @@ async function main() {
       return [...container.querySelectorAll("circle")].map((point) => Number(point.getAttribute("cx")));
     });
     assert.ok(timePositions[1] - timePositions[0] < (timePositions[2] - timePositions[1]) / 50);
-    await page.getByRole("button", { name: "Pause", exact: true }).click();
-    await page.getByRole("button", { name: "Enable", exact: true }).waitFor();
-    assert.equal((await request(endpoint, {
+    assert.equal(await page.getByRole("button", { name: "Pause", exact: true }).count(), 0);
+    assert.equal((await request(`${base}/v1/projects/Other%20project/telemetry`, {
       method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${secret}` },
       body: JSON.stringify({ payload: {} }),
     })).statusCode, 401);
@@ -183,7 +181,7 @@ async function main() {
     }
     await rm(temp, { recursive: true, force: true });
   }
-  console.log("Browser regression passed: HTTPS ingestion, metric union, six graph types, formulas, editing, sizing, ordering, reload persistence, filters, pause, logout.");
+  console.log("Browser regression passed: environment-managed projects, isolated HTTPS ingestion, metric union, six graph types, formulas, editing, sizing, ordering, reload persistence, filters, logout.");
 }
 
 main().catch((error) => { console.error(error); process.exitCode = 1; });
