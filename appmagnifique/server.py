@@ -67,6 +67,7 @@ class Store:
                     occurred_at TEXT NOT NULL,
                     received_at TEXT NOT NULL
                 );
+                CREATE INDEX IF NOT EXISTS projects_secret_hash ON projects(secret_hash);
                 CREATE INDEX IF NOT EXISTS telemetry_project_id
                     ON telemetry(project_id, id DESC);
                 CREATE INDEX IF NOT EXISTS telemetry_received_at
@@ -332,6 +333,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, (STATIC / file).read_bytes(), content_type=content_type)
         if method == "POST" and path == "/api/login":
             return self.login()
+        if method == "POST" and path == "/v1/telemetry":
+            return self.ingest()
         ingest = re.fullmatch(r"/v1/projects/([^/]+)/telemetry", path)
         if method == "POST" and ingest:
             return self.ingest(unquote(ingest[1]))
@@ -447,9 +450,18 @@ class Handler(BaseHTTPRequestHandler):
         name, secret = self.get_name(data), self.get_secret(data)
         project_id = secrets.token_hex(16)
         with self.server.store.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            digest = self.unique_secret_hash(db, secret)
             db.execute("INSERT INTO projects VALUES (?, ?, ?, 1, ?)",
-                       (project_id, name, secret_hash(secret), now()))
+                       (project_id, name, digest, now()))
         self.reply(201, {"id": project_id, "name": name, "secret": secret})
+
+    def unique_secret_hash(self, db, secret, project_id=""):
+        digest = secret_hash(secret)
+        if db.execute("SELECT 1 FROM projects WHERE secret_hash = ? AND id != ? LIMIT 1",
+                      (digest, project_id)).fetchone():
+            raise APIError(409, "Secret is already assigned to another project. Use a unique secret.")
+        return digest
 
     def update_project(self, project_id, rotate):
         if self.server.project_credentials is not None:
@@ -459,11 +471,13 @@ class Handler(BaseHTTPRequestHandler):
         if not rotate and self.command not in ("PATCH", "DELETE"):
             raise APIError(405, "Use PATCH or DELETE.")
         with self.server.store.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
             if not db.execute("SELECT 1 FROM projects WHERE id = ?", (project_id,)).fetchone():
                 raise APIError(404, "Project not found.")
             if rotate:
                 secret = self.get_secret(self.body())
-                db.execute("UPDATE projects SET secret_hash = ? WHERE id = ?", (secret_hash(secret), project_id))
+                digest = self.unique_secret_hash(db, secret, project_id)
+                db.execute("UPDATE projects SET secret_hash = ? WHERE id = ?", (digest, project_id))
                 result = {"secret": secret}
             elif self.command == "DELETE":
                 db.execute("DELETE FROM projects WHERE id = ?", (project_id,))
@@ -481,22 +495,31 @@ class Handler(BaseHTTPRequestHandler):
                 result = {"ok": True}
         self.reply(200, result)
 
-    def ingest(self, project_id):
+    def ingest(self, project_id=None):
         if not self.is_https():
             raise APIError(403, "HTTPS is required for telemetry ingestion. Do not retry over HTTP.")
         authorization = self.headers.get("Authorization", "")
         supplied = authorization[7:] if authorization.startswith("Bearer ") else ""
+        digest = secret_hash(supplied)
         with self.server.store.connect() as db:
             # Hold a write transaction so disabling/deleting/rotating cannot race an insert.
             db.execute("BEGIN IMMEDIATE")
-            project = db.execute("SELECT id, secret_hash, enabled FROM projects WHERE id = ?", (project_id,)).fetchone()
-            if project is None:
-                matches = db.execute("SELECT id, secret_hash, enabled FROM projects WHERE name = ?", (project_id,)).fetchall()
-                project = matches[0] if len(matches) == 1 else None
             managed = self.server.project_credentials
+            if project_id is None and managed is not None:
+                matches = [key for key, expected in managed.items() if hmac.compare_digest(digest, expected)]
+                project_id = matches[0] if len(matches) == 1 else ""
+            if project_id is None:
+                matches = db.execute("SELECT id, secret_hash, enabled FROM projects WHERE secret_hash = ? LIMIT 2",
+                                     (digest,)).fetchall()
+                project = matches[0] if len(matches) == 1 else None
+            else:
+                project = db.execute("SELECT id, secret_hash, enabled FROM projects WHERE id = ?", (project_id,)).fetchone()
+                if project is None:
+                    matches = db.execute("SELECT id, secret_hash, enabled FROM projects WHERE name = ?", (project_id,)).fetchall()
+                    project = matches[0] if len(matches) == 1 else None
             expected = (managed.get(project["id"], "0" * 64) if managed is not None
                         else project["secret_hash"]) if project else "0" * 64
-            valid = hmac.compare_digest(secret_hash(supplied), expected)
+            valid = bool(supplied) and hmac.compare_digest(digest, expected)
             if not project or not valid or not project["enabled"] or (managed is not None and project["id"] not in managed):
                 raise APIError(401, "Unknown, disabled, or unauthorized project.")
             project_id = project["id"]

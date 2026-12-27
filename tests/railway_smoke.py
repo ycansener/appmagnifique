@@ -67,10 +67,13 @@ def main():
     body = {"event_type": "deployment.smoke", "payload": {"duration": 12}, "client_id": "ci",
             "client_public_key": "test-public-key", "timestamp": "2026-12-27T08:00:00Z"}
     for name, secret in (first, second):
-        path = "/v1/projects/" + quote(name, safe="") + "/telemetry"
-        assert request("POST", path, body, {"Authorization": "Bearer " + secret})[0] == 201
+        assert request("POST", "/v1/telemetry", body, {"Authorization": "Bearer " + secret})[0] == 201
     path = "/v1/projects/" + quote(second[0], safe="") + "/telemetry"
     assert request("POST", path, body, {"Authorization": "Bearer " + first[1]})[0] == 401
+    assert request("POST", path, body, {"Authorization": "Bearer " + second[1]})[0] == 201
+    assert request("POST", "/v1/telemetry", body, {"Authorization": "Bearer unknown-secret"})[0] == 401
+    assert request("POST", "/v1/telemetry", body,
+                   {"Authorization": "Bearer " + second[1], "X-Forwarded-Proto": "http"})[0] == 403
     assert request("POST", path, body, {"Authorization": "Bearer " + second[1], "X-Forwarded-Proto": "http"})[0] == 403
     print("Railway container smoke passed: PORT, environment projects, HTTPS proxy, tenant isolation, and persistence.")
 

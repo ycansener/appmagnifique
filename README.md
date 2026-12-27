@@ -201,20 +201,21 @@ managed externally. The portal remains available for dashboards and telemetry.
 
 Each secret grants **ingestion only into its own project**. It cannot ingest
 into another project's name/ID, access the admin API, or create projects.
-The project is selected by the URL and authenticated against that project's
-environment credential; request-body fields never override project ownership.
+The bearer secret identifies and authenticates the project; request-body fields
+never override project ownership. Project IDs remain stable internal references
+for stored telemetry and dashboards, independent of secret rotation.
 
 ## Send telemetry
 
-Use the project ID shown in the portal **or its URL-encoded name**, and the
-secret from your environment configuration. **Ingestion requires HTTPS**:
+Send the project's secret to `POST /v1/telemetry`; no project ID or name is
+required in the URL or body. **Ingestion requires HTTPS**:
 first configure native TLS or a trusted TLS reverse proxy as described below.
 The default HTTP listener still serves the local admin portal and health check,
 but rejects ingestion with `403` and stores nothing. It never redirects telemetry
 requests, since a redirect cannot protect credentials already sent over HTTP.
 
 ```sh
-curl https://telemetry.example.com/v1/projects/my-service/telemetry \
+curl https://telemetry.example.com/v1/telemetry \
   -H 'Content-Type: application/json' \
   -H 'Authorization: Bearer YOUR_PROJECT_SECRET' \
   -d '{"type":"request.completed","payload":{"status":200,"duration_ms":42},"client_id":"device-123","client_public_key":"YOUR_PUBLIC_KEY","timestamp":"2026-12-27T08:00:00Z"}'
@@ -224,7 +225,7 @@ PowerShell:
 
 ```powershell
 Invoke-RestMethod -Method Post `
-  -Uri 'https://telemetry.example.com/v1/projects/my-service/telemetry' `
+  -Uri 'https://telemetry.example.com/v1/telemetry' `
   -Headers @{ Authorization = 'Bearer YOUR_PROJECT_SECRET' } `
   -ContentType 'application/json' `
   -Body '{"type":"request.completed","payload":{"status":200,"duration_ms":42},"client_id":"device-123","client_public_key":"YOUR_PUBLIC_KEY","timestamp":"2026-12-27T08:00:00Z"}'
@@ -233,6 +234,14 @@ Invoke-RestMethod -Method Post `
 Successful ingestion returns `201` with an event ID and server receipt time.
 Unknown projects, wrong secrets, and paused projects return `401` and store
 nothing. Projects cannot be created through the ingestion endpoint.
+
+The original `POST /v1/projects/{id-or-URL-encoded-name}/telemetry` endpoint
+remains supported for existing clients and still checks that the secret belongs
+to the specified project. New clients should use `/v1/telemetry`. Secrets must
+be unique across projects; web-managed creation/rotation rejects reused secrets
+with `409`. If an older database contains duplicate secrets, secret-only
+ingestion rejects the ambiguous credential with `401` until an administrator
+rotates the affected projects to distinct secrets. Existing data is not changed.
 
 Each request is one event, with a maximum JSON body size of 256 KiB:
 

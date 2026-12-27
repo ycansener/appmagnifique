@@ -91,7 +91,8 @@ async function main() {
     await page.getByText("Environment-managed", { exact: true }).first().waitFor();
     assert.equal(await page.locator("#project-form").isVisible(), false);
     assert.equal(await page.getByRole("button", { name: "Rotate secret", exact: true }).count(), 0);
-    const endpoint = `${base}/v1/projects/Browser%20project/telemetry`;
+    const endpoint = `${base}/v1/telemetry`;
+    assert.ok((await page.locator("#projects code").allTextContents()).includes(endpoint));
     const secret = projectSecret;
     assert.ok(endpoint.startsWith("https://"));
     const ingest = await request(endpoint, {

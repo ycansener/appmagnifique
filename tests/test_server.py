@@ -76,13 +76,85 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(status, 201)
         return value
 
-    def ingest(self, project, body=None, secret=None):
+    def ingest(self, project, body=None, secret=None, *, secret_only=False):
         event = {"client_id": "client-123", "client_public_key": "test-public-key",
                  "timestamp": "2026-12-27T09:00:00+01:00"}
         event.update(body if body is not None else {"type": "request", "payload": {"duration": 42}})
-        return self.request("POST", f"/v1/projects/{project['id']}/telemetry",
+        path = "/v1/telemetry" if secret_only else f"/v1/projects/{project['id']}/telemetry"
+        return self.request("POST", path,
                             event,
                             {"Authorization": "Bearer " + (secret if secret is not None else project["secret"])})
+
+    def test_secret_only_ingestion_identifies_owner_and_requires_https_and_auth(self):
+        self.login()
+        first, second = self.project(), self.project("Second")
+        self.cookie, self.csrf = "", ""
+        self.assertEqual(self.ingest(first, secret_only=True)[0], 201)
+        self.assertEqual(self.ingest(second, {"type": "request", "payload": {"duration": 7},
+                                             "project_id": first["id"], "project": first["name"]},
+                                     secret_only=True)[0], 201)
+        for secret in ("", "wrong", hashlib.sha256(first["secret"].encode()).hexdigest()):
+            self.assertEqual(self.ingest(first, secret=secret, secret_only=True)[0], 401)
+        self.assertEqual(self.request("POST", "/v1/telemetry", {})[0], 401)
+        self.assertEqual(self.request("POST", "/v1/telemetry", {},
+                                      {"Authorization": "Bearer " + first["secret"],
+                                       "X-Forwarded-Proto": "http"})[0], 403)
+        with self.store.connect() as db:
+            events = db.execute("SELECT project_id FROM telemetry ORDER BY id").fetchall()
+        self.assertEqual([row["project_id"] for row in events], [first["id"], second["id"]])
+
+    def test_secret_only_ingestion_tracks_rotation_pause_delete_and_stable_history(self):
+        self.login()
+        project = self.project()
+        self.assertEqual(self.ingest(project, secret_only=True)[0], 201)
+        self.request("PATCH", f"/api/projects/{project['id']}", {"enabled": False})
+        self.assertEqual(self.ingest(project, secret_only=True)[0], 401)
+        self.request("PATCH", f"/api/projects/{project['id']}", {"enabled": True, "name": "Renamed"})
+        rotated = self.request("POST", f"/api/projects/{project['id']}/secret", {})[1]["secret"]
+        self.assertEqual(self.ingest(project, secret_only=True)[0], 401)
+        self.server.store = Store(self.path)
+        self.assertEqual(self.ingest(project, secret=rotated, secret_only=True)[0], 201)
+        events = self.request("GET", "/api/telemetry")[1]["events"]
+        self.assertEqual([event["project_id"] for event in events], [project["id"]] * 2)
+        self.request("DELETE", f"/api/projects/{project['id']}")
+        self.assertEqual(self.ingest(project, secret=rotated, secret_only=True)[0], 401)
+
+    def test_duplicate_secrets_are_rejected_and_legacy_duplicates_fail_closed(self):
+        self.login()
+        first, second = self.project(), self.project("Second")
+        self.assertEqual(self.request("POST", "/api/projects",
+                                      {"name": "Duplicate", "secret": first["secret"]})[0], 409)
+        self.assertEqual(self.request("POST", f"/api/projects/{second['id']}/secret",
+                                      {"secret": first["secret"]})[0], 409)
+        self.assertEqual(self.ingest(second, secret_only=True)[0], 201)
+        with self.store.connect() as db:
+            db.execute("UPDATE projects SET secret_hash = ? WHERE id = ?",
+                       (hashlib.sha256(first["secret"].encode()).hexdigest(), second["id"]))
+        self.server.store = Store(self.path)
+        self.assertEqual(self.ingest(first, secret_only=True)[0], 401)
+        self.assertEqual(self.ingest(first)[0], 201)
+        self.request("POST", f"/api/projects/{second['id']}/secret", {})
+        self.assertEqual(self.ingest(first, secret_only=True)[0], 201)
+
+    def test_secret_only_environment_credentials_remain_authoritative(self):
+        credentials = {"App one": "unique-secret-for-app-one", "App two": "unique-secret-for-app-two"}
+        self.server.project_credentials = self.store.sync_projects(credentials)
+        with self.store.connect() as db:
+            projects = {row["name"]: dict(row) for row in db.execute("SELECT * FROM projects")}
+            db.execute("UPDATE projects SET secret_hash = 'tampered'")
+        for name, secret in credentials.items():
+            project = {**projects[name], "secret": secret}
+            self.assertEqual(self.ingest(project, secret_only=True)[0], 201)
+        first = {**projects["App one"], "secret": credentials["App one"]}
+        self.server.project_credentials = self.store.sync_projects({"App one": "rotated-environment-secret"})
+        self.assertEqual(self.ingest(first, secret_only=True)[0], 401)
+        self.assertEqual(self.ingest(first, secret="rotated-environment-secret", secret_only=True)[0], 201)
+        removed = {**projects["App two"], "secret": credentials["App two"]}
+        self.assertEqual(self.ingest(removed, secret_only=True)[0], 401)
+        self.server.project_credentials = self.store.sync_projects({})
+        self.assertEqual(self.ingest(first, secret="rotated-environment-secret", secret_only=True)[0], 401)
+        with self.store.connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM telemetry").fetchone()[0], 3)
 
     def test_static_portal_and_health(self):
         self.assertEqual(self.request("GET", "/health")[1], {"status": "ok"})

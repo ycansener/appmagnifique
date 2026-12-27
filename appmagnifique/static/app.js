@@ -63,9 +63,9 @@ function clearSecret() {
   $("new-endpoint").value = "";
 }
 
-function revealSecret(projectId, secret) {
+function revealSecret(secret) {
   $("new-secret").value = secret;
-  const endpoint = new URL(`/v1/projects/${projectId}/telemetry`, location.origin);
+  const endpoint = new URL("/v1/telemetry", location.origin);
   endpoint.protocol = "https:";
   $("new-endpoint").value = endpoint.href;
   $("credential").hidden = false;
@@ -99,7 +99,7 @@ async function loadProjects() {
     info.append(id);
     const actions = element("div", "", "actions");
     if (managed) {
-      const endpoint = new URL(`/v1/projects/${project.id}/telemetry`, location.origin);
+      const endpoint = new URL("/v1/telemetry", location.origin);
       endpoint.protocol = "https:";
       info.append(element("p", "Ingestion endpoint"), element("code", endpoint.href));
       actions.append(element("span", project.enabled ? "Environment-managed" : "Not configured · history retained", "muted"));
@@ -117,7 +117,7 @@ async function loadProjects() {
       action("Rotate secret", async () => {
         if (!confirm(`Replace the secret for ${project.name}? The old secret will stop working immediately.`)) return;
         const { secret } = await api(`/api/projects/${project.id}/secret`, "POST", {});
-        revealSecret(project.id, secret);
+        revealSecret(secret);
       }),
       action("Delete", async () => {
         if (!confirm(`Permanently delete ${project.name} and ALL of its telemetry? This cannot be undone.`)) return;
@@ -191,7 +191,7 @@ $("project-form").addEventListener("submit", (event) => {
     const data = { name: form.get("name") };
     const project = await api("/api/projects", "POST", data);
     event.target.reset();
-    revealSecret(project.id, project.secret);
+    revealSecret(project.secret);
     await refresh();
   }, event.submitter);
 });

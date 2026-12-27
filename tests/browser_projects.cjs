@@ -114,11 +114,12 @@ async function main() {
     const secret = await page.locator("#new-secret").inputValue();
     const endpoint = await page.locator("#new-endpoint").inputValue();
     assert.match(secret, /^[a-f0-9]{64}$/);
-    const projectId = new URL(endpoint).pathname.split("/")[3];
-    assert.equal(savedHash(projectId), createHash("sha256").update(secret).digest("hex"));
-    assert.notEqual(savedHash(projectId), secret);
+    assert.equal(endpoint, `${base}/v1/telemetry`);
     await page.locator("#projects strong").filter({ hasText: "Web-created project" }).waitFor();
     const listed = await (await page.request.get(`${base}/api/projects`)).json();
+    const projectId = listed.projects.find((project) => project.name === "Web-created project").id;
+    assert.equal(savedHash(projectId), createHash("sha256").update(secret).digest("hex"));
+    assert.notEqual(savedHash(projectId), secret);
     assert.equal(listed.management, "portal");
     assert.ok(!JSON.stringify(listed).includes(secret));
     assert.ok(!JSON.stringify(listed).includes("secret_hash"));
@@ -142,8 +143,8 @@ async function main() {
     await stopServer();
     base = await startServer();
     assert.equal(await request(`${base}/health`), 200);
-    assert.equal(await request(`${base}/v1/projects/${projectId}/telemetry`, regenerated), 201);
-    assert.equal(await request(`${base}/v1/projects/${projectId}/telemetry`, secret), 401);
+    assert.equal(await request(`${base}/v1/telemetry`, regenerated), 201);
+    assert.equal(await request(`${base}/v1/telemetry`, secret), 401);
     assert.deepEqual(errors, []);
     console.log("Browser regression passed: web-mode startup, name-only creation, hashed storage, regeneration, rejected old secrets, reload/logout, and restart persistence.");
   } finally {
