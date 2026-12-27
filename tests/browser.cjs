@@ -92,7 +92,10 @@ async function main() {
     assert.equal(await page.locator("#project-form").isVisible(), false);
     assert.equal(await page.getByRole("button", { name: "Rotate secret", exact: true }).count(), 0);
     const endpoint = `${base}/v1/telemetry`;
-    assert.ok((await page.locator("#projects code").allTextContents()).includes(endpoint));
+    assert.equal(await page.getByLabel("Shared ingestion endpoint", { exact: true }).inputValue(), endpoint);
+    assert.equal(await page.locator("#ingestion-endpoint").count(), 1);
+    assert.ok(!(await page.locator("#projects").textContent()).includes("/v1/"));
+    assert.ok(!(await page.locator("#projects").textContent()).includes("Project ID:"));
     const secret = projectSecret;
     assert.ok(endpoint.startsWith("https://"));
     const ingest = await request(endpoint, {

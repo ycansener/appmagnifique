@@ -112,9 +112,13 @@ async function main() {
     await page.getByRole("button", { name: "Create project", exact: true }).click();
     await page.locator("#credential").waitFor({ state: "visible" });
     const secret = await page.locator("#new-secret").inputValue();
-    const endpoint = await page.locator("#new-endpoint").inputValue();
+    const endpoint = await page.getByLabel("Shared ingestion endpoint", { exact: true }).inputValue();
     assert.match(secret, /^[a-f0-9]{64}$/);
     assert.equal(endpoint, `${base}/v1/telemetry`);
+    assert.equal(await page.locator("#credential input").count(), 1);
+    assert.equal(await page.locator("#new-endpoint").count(), 0);
+    assert.equal(await page.locator("#ingestion-endpoint").count(), 1);
+    assert.ok(!(await page.locator("#credential").textContent()).includes("/v1/"));
     await page.locator("#projects strong").filter({ hasText: "Web-created project" }).waitFor();
     const listed = await (await page.request.get(`${base}/api/projects`)).json();
     const projectId = listed.projects.find((project) => project.name === "Web-created project").id;
@@ -130,6 +134,8 @@ async function main() {
     await page.waitForFunction((previous) => document.getElementById("new-secret").value !== previous, secret);
     const regenerated = await page.locator("#new-secret").inputValue();
     assert.match(regenerated, /^[a-f0-9]{64}$/);
+    assert.equal(await page.locator("#credential input").count(), 1);
+    assert.equal(await page.getByLabel("Shared ingestion endpoint", { exact: true }).inputValue(), endpoint);
     assert.equal(savedHash(projectId), createHash("sha256").update(regenerated).digest("hex"));
     assert.equal(await request(endpoint, secret), 401);
     assert.equal(await request(endpoint, regenerated), 201);

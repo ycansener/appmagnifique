@@ -130,11 +130,15 @@ In this mode, **`APPMAGNIFIQUE_PROJECTS` is completely ignored**; project names
 and credentials are managed in SQLite rather than synchronized from the environment.
 
 1. Sign in and enter a **Project name** under **Projects**, then choose **Create project**.
-2. Copy the generated secret and HTTPS ingestion endpoint. The secret is a
+2. Copy the generated secret. The secret is a
    64-character hexadecimal SHA-256 value derived from 256 cryptographically random
    bits, separate from the project's ID. It is displayed only after creation or regeneration.
 3. Use **Rotate secret** to generate a replacement. The previous secret stops working
    immediately; update your SDK/application's configured credential.
+
+The credential panel shows only the secret, not a project-specific URL or ID.
+The **Send telemetry** section shows the single shared HTTPS ingestion endpoint
+for all projects. The bearer secret selects the project automatically.
 
 The database stores **`SHA256(secret)`**, never the plaintext secret. Incoming
 bearer credentials are hashed using the same SHA-256 operation and compared

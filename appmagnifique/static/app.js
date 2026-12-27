@@ -60,14 +60,10 @@ async function run(callback, button) {
 function clearSecret() {
   $("credential").hidden = true;
   $("new-secret").value = "";
-  $("new-endpoint").value = "";
 }
 
 function revealSecret(secret) {
   $("new-secret").value = secret;
-  const endpoint = new URL("/v1/telemetry", location.origin);
-  endpoint.protocol = "https:";
-  $("new-endpoint").value = endpoint.href;
   $("credential").hidden = false;
   $("credential").scrollIntoView({ behavior: "smooth", block: "center" });
 }
@@ -94,14 +90,8 @@ async function loadProjects() {
     const title = element("strong", project.name);
     title.append(element("span", project.enabled ? "Active" : "Paused", `badge${project.enabled ? "" : " off"}`));
     info.append(title, element("p", `${project.event_count.toLocaleString()} events · ${project.last_received_at ? "Last received " + new Date(project.last_received_at).toLocaleString() : "Waiting for first event"}`));
-    const id = element("p", "Project ID: ");
-    id.append(element("code", project.id));
-    info.append(id);
     const actions = element("div", "", "actions");
     if (managed) {
-      const endpoint = new URL("/v1/telemetry", location.origin);
-      endpoint.protocol = "https:";
-      info.append(element("p", "Ingestion endpoint"), element("code", endpoint.href));
       actions.append(element("span", project.enabled ? "Environment-managed" : "Not configured · history retained", "muted"));
     } else actions.append(
       action("Rename", async () => {
@@ -169,6 +159,9 @@ async function refresh() {
 }
 
 async function showPortal() {
+  const endpoint = new URL("/v1/telemetry", location.origin);
+  endpoint.protocol = "https:";
+  $("ingestion-endpoint").value = endpoint.href;
   $("login").hidden = true;
   $("portal").hidden = false;
   $("logout").hidden = false;
