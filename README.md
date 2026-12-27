@@ -5,6 +5,12 @@ through environment variables or the web portal, and inspect incoming events
 in a project-filtered dashboard. No accounts with third-party providers,
 external databases, or Python packages are required.
 
+## SDKs
+
+Use the [AppMagnifique SDKs](https://github.com/ycansener/appmagnifique-sdk) to
+send telemetry from Python, TypeScript/Node.js, Go, or C#. Each SDK includes
+installation instructions, examples, and its own build pipeline.
+
 ## Start locally
 
 Requires Python 3.11 or newer.
