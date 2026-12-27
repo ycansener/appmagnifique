@@ -69,6 +69,19 @@ async function main() {
     page.setDefaultNavigationTimeout(15000);
     const errors = [];
     page.on("pageerror", (error) => { errors.push(error.message); console.error("Browser page error:", error.message); });
+    const requestedPaths = [];
+    page.on("request", (request) => requestedPaths.push(new URL(request.url()).pathname));
+    const expectPage = async (name) => {
+      await page.locator(`#${name}-page`).waitFor({ state: "visible" });
+      assert.equal(new URL(page.url()).pathname, `/${name}`);
+      const title = name[0].toUpperCase() + name.slice(1);
+      assert.equal(await page.title(), `${title} \u00b7 appmagnifique`);
+      await page.getByRole("heading", { name: title, exact: true }).waitFor();
+      assert.equal(await page.locator('#portal-nav [aria-current="page"]').getAttribute("href"), `/${name}`);
+      for (const other of ["projects", "dashboards", "events"].filter((other) => other !== name)) {
+        assert.equal(await page.locator(`#${other}-page`).isVisible(), false);
+      }
+    };
     await page.goto(base);
     await page.waitForFunction(() => {
       const logo = document.querySelector(".brand-logo");
@@ -89,6 +102,15 @@ async function main() {
     await page.getByRole("button", { name: "Sign in", exact: true }).click();
     await page.locator("#portal").waitFor({ state: "visible" });
     await page.getByText("Environment-managed", { exact: true }).first().waitFor();
+    await expectPage("projects");
+    assert.ok(!requestedPaths.includes("/api/telemetry"));
+    assert.ok(!requestedPaths.includes("/api/dashboards"));
+    await page.setViewportSize({ width: 320, height: 700 });
+    assert.ok(await page.evaluate(() => [...document.querySelectorAll("#portal-nav a")].every((link) => {
+      const bounds = link.getBoundingClientRect();
+      return bounds.width > 0 && bounds.left >= 0 && bounds.right <= innerWidth;
+    })));
+    await page.setViewportSize({ width: 1280, height: 720 });
     assert.equal(await page.locator("#project-form").isVisible(), false);
     assert.equal(await page.getByRole("button", { name: "Rotate secret", exact: true }).count(), 0);
     const endpoint = `${base}/v1/telemetry`;
@@ -104,8 +126,10 @@ async function main() {
         client_id: "browser-client", client_public_key: "browser-public-key", distro_id: "browser-distro", timestamp: "2026-12-27T08:00:00Z" }),
     });
     assert.equal(ingest.statusCode, 201);
-    await page.getByRole("button", { name: "Refresh", exact: true }).click();
+    await page.getByRole("navigation", { name: "Portal pages" }).getByRole("link", { name: "Events", exact: true }).click();
     await page.locator("#events summary").waitFor();
+    await expectPage("events");
+    assert.ok(!requestedPaths.includes("/api/dashboards"));
     assert.equal(await page.locator("#total").textContent(), "1");
     await page.locator("#events summary").click();
     assert.ok((await page.locator("#events pre").last().textContent()).includes("<script>"));
@@ -119,11 +143,22 @@ async function main() {
     await page.locator("#type-filter").fill("browser.event");
     await page.getByRole("button", { name: "Apply filters" }).click();
     await page.locator("#events summary").waitFor();
+    assert.equal(new URL(page.url()).searchParams.get("type"), "browser.event");
+    assert.ok(new URL(page.url()).searchParams.get("project_id"));
     assert.equal((await request(endpoint, {
       method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${secret}` },
       body: JSON.stringify({ event_type: "browser.event", payload: { duration: 21, requests: 2, status: "bad" },
         client_id: "other-client", client_public_key: "other-public-key", distro_id: "other-distro", timestamp: "2026-12-27T09:00:00Z" }),
     })).statusCode, 201);
+    await page.getByRole("navigation", { name: "Portal pages" }).getByRole("link", { name: "Dashboards", exact: true }).click();
+    await expectPage("dashboards");
+    await page.goBack();
+    await page.locator("#events summary").first().waitFor();
+    await expectPage("events");
+    assert.equal(await page.locator("#project-filter option:checked").textContent(), "Browser project");
+    assert.equal(await page.locator("#type-filter").inputValue(), "browser.event");
+    await page.goForward();
+    await expectPage("dashboards");
     await page.getByLabel("New page name", { exact: true }).fill("Browser dashboard");
     await page.getByRole("button", { name: "Create page", exact: true }).click();
     await page.getByText("This page is empty. Add a graph to visualize an event metric.").waitFor();
@@ -170,6 +205,21 @@ async function main() {
     await page.waitForFunction(() => document.querySelectorAll(".graph-note").length === 6);
     assert.equal(await page.locator(".graph-panel").nth(1).locator("h3").textContent(), "Edited duration");
     assert.ok((await page.locator(".graph-panel").nth(1).getAttribute("class")).includes("full"));
+    await expectPage("dashboards");
+    const savedDashboard = new URL(page.url());
+    const dashboardId = await page.locator("#dashboard-select").inputValue();
+    assert.equal(savedDashboard.hash, `#dashboard=${dashboardId}`);
+    await page.getByLabel("New page name", { exact: true }).fill("Another dashboard");
+    await page.getByRole("button", { name: "Create page", exact: true }).click();
+    await page.getByText("This page is empty. Add a graph to visualize an event metric.").waitFor();
+    await page.goto(savedDashboard.href);
+    await page.waitForFunction(() => document.querySelectorAll(".graph-note").length === 6);
+    await expectPage("dashboards");
+    assert.equal(await page.locator("#dashboard-select").inputValue(), dashboardId);
+    await page.goto(`${base}/${savedDashboard.hash}`);
+    await page.waitForFunction(() => document.querySelectorAll(".graph-note").length === 6);
+    await expectPage("dashboards");
+    assert.equal(await page.locator("#dashboard-select").inputValue(), dashboardId);
     const timePositions = await page.evaluate(() => {
       const container = document.createElement("div");
       ChartRenderer.render(container, { chart_type: "line", group_by: "time", title: "Time axis", color: "#086f68" }, {
@@ -187,6 +237,18 @@ async function main() {
     await page.getByRole("button", { name: "Sign out" }).click();
     await page.locator("#login").waitFor({ state: "visible" });
     assert.equal(await page.locator("#projects").textContent(), "");
+    await page.goBack();
+    await page.locator("#login").waitFor({ state: "visible" });
+    assert.equal(await page.locator("#portal").isVisible(), false);
+    assert.equal(await page.locator("#panel-dialog").isVisible(), false);
+    await page.goto(`${base}/events?type=browser.event`);
+    await page.getByLabel("Admin password").fill(password);
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await page.locator("#events summary").first().waitFor();
+    await expectPage("events");
+    assert.equal(await page.locator("#type-filter").inputValue(), "browser.event");
+    await page.getByRole("button", { name: "Sign out", exact: true }).click();
+    await page.locator("#login").waitFor({ state: "visible" });
     assert.deepEqual(errors, []);
   } catch (error) {
     console.error("Browser regression failed before cleanup:", error);
@@ -201,7 +263,7 @@ async function main() {
     }
     await rm(temp, { recursive: true, force: true });
   }
-  console.log("Browser regression passed: environment-managed projects, isolated HTTPS ingestion, metric union, six graph types, formulas, editing, sizing, ordering, reload persistence, filters, logout.");
+  console.log("Browser regression passed: separate pages, direct links, history, dashboard bookmarks, responsive navigation, environment-managed projects, isolated HTTPS ingestion, metric union, six graph types, formulas, editing, sizing, ordering, reload persistence, filters, logout.");
 }
 
 main().catch((error) => { console.error(error); process.exitCode = 1; });

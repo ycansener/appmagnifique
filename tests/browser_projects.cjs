@@ -103,10 +103,11 @@ async function main() {
     page.setDefaultTimeout(10000);
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
-    await page.goto(base);
+    await page.goto(`${base}/projects`);
     await page.getByLabel("Admin password").fill(password);
     await page.getByRole("button", { name: "Sign in", exact: true }).click();
     await page.locator("#project-form").waitFor({ state: "visible" });
+    assert.equal(new URL(page.url()).pathname, "/projects");
     assert.equal(await page.locator('#project-form input[name="secret"]').count(), 0);
     await page.getByLabel("Project name", { exact: true }).fill("Web-created project");
     await page.getByRole("button", { name: "Create project", exact: true }).click();
@@ -139,6 +140,13 @@ async function main() {
     assert.equal(savedHash(projectId), createHash("sha256").update(regenerated).digest("hex"));
     assert.equal(await request(endpoint, secret), 401);
     assert.equal(await request(endpoint, regenerated), 201);
+    await page.getByRole("navigation", { name: "Portal pages" }).getByRole("link", { name: "Events", exact: true }).click();
+    await page.locator("#events summary").first().waitFor();
+    assert.equal(await page.locator("#projects-page").isVisible(), false);
+    await page.goBack();
+    await page.locator("#project-form").waitFor({ state: "visible" });
+    assert.equal(await page.locator("#credential").isVisible(), false);
+    assert.equal(await page.locator("#new-secret").inputValue(), "");
     await page.reload();
     await page.locator("#project-form").waitFor({ state: "visible" });
     assert.equal(await page.locator("#credential").isVisible(), false);
@@ -152,7 +160,7 @@ async function main() {
     assert.equal(await request(`${base}/v1/telemetry`, regenerated), 201);
     assert.equal(await request(`${base}/v1/telemetry`, secret), 401);
     assert.deepEqual(errors, []);
-    console.log("Browser regression passed: web-mode startup, name-only creation, hashed storage, regeneration, rejected old secrets, reload/logout, and restart persistence.");
+    console.log("Browser regression passed: direct project-page login, web-mode startup, name-only creation, hashed storage, regeneration, rejected old secrets, navigation clears revealed credentials, reload/logout, and restart persistence.");
   } finally {
     if (browser) await browser.close();
     await stopServer();

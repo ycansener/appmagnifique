@@ -22,29 +22,36 @@
       <form id="login-form"><label>Admin password<input name="password" type="password" autocomplete="current-password" required></label><button class="primary">Sign in</button></form>
     </section>
     <div id="portal" hidden>
-      <div class="heading"><div><p class="eyebrow">OVERVIEW</p><h1>Telemetry dashboard</h1><p>Every project, one clear picture.</p></div><button id="refresh">Refresh</button></div>
+      <nav id="portal-nav" class="portal-nav" aria-label="Portal pages"><a href="/projects">Projects</a><a href="/dashboards">Dashboards</a><a href="/events">Events</a></nav>
+      <div class="heading"><div><p class="eyebrow">YOUR TELEMETRY HOME</p><h1 id="page-title">Telemetry dashboard</h1><p id="page-description">Every project, one clear picture.</p></div><button id="refresh">Refresh</button></div>
       <section class="metrics" aria-label="Telemetry summary"><div class="panel"><span>Total events</span><strong id="total">0</strong></div><div class="panel"><span>Events today · UTC</span><strong id="today">0</strong></div><div class="panel"><span>Active projects</span><strong id="active">0</strong></div></section>
-      <section class="panel dashboard-section">
-        <div class="heading"><div><h2>Dashboard pages</h2><p>Build your own views from any project’s event metrics.</p></div></div>
-        <form id="page-form" class="filters"><label>New page name<input id="page-name" maxlength="100" placeholder="e.g. Service health" required></label><button class="primary">Create page</button></form>
-        <div class="page-toolbar"><label>Dashboard page<select id="dashboard-select"><option value="">Choose a page</option></select></label><button id="rename-page" disabled>Rename page</button><button id="delete-page" class="danger" disabled>Delete page</button><button id="add-panel" class="primary" disabled>Add graph</button></div>
-        <div id="dashboard-panels" class="dashboard-grid"><p class="empty">Create a dashboard page to start adding graphs.</p></div>
+      <section id="projects-page" aria-label="Projects page" hidden>
+        <section class="panel">
+          <div class="heading"><div><h2>Registered projects</h2><p id="project-management-note">Only registered, enabled projects can send telemetry.</p></div></div>
+          <form id="project-form" class="create-form"><label>Project name<input name="name" maxlength="100" placeholder="e.g. My service" required></label><button class="primary">Create project</button></form>
+          <section id="credential" class="credential" hidden aria-label="New project credentials"><h3>Save this secret now</h3><p>This secret identifies your project. Configure it in your SDK; no project ID or project-specific URL is needed. It is shown only once, and only its SHA-256 hash is stored. Regenerating a secret invalidates the previous one.</p><label>Secret<input id="new-secret" readonly></label><button id="dismiss-secret">I’ve saved it</button></section>
+          <div id="projects" class="projects"></div>
+        </section>
+        <section class="panel" aria-label="Telemetry ingestion">
+          <div class="heading"><div><h2>Send telemetry</h2><p>All projects use one shared HTTPS endpoint. Your bearer secret selects the project.</p></div></div>
+          <label>Shared ingestion endpoint<input id="ingestion-endpoint" readonly></label>
+          <p>Send a <code>POST</code> request with <code>Authorization: Bearer YOUR_SECRET</code>, or configure your SDK with this server’s base URL and your secret. Each event body must include a non-empty <code>distro_id</code>. No project ID or name is required.</p>
+        </section>
       </section>
-      <section class="panel">
-        <div class="heading"><div><h2>Projects</h2><p id="project-management-note">Only registered, enabled projects can send telemetry.</p></div></div>
-        <form id="project-form" class="create-form"><label>Project name<input name="name" maxlength="100" placeholder="e.g. My service" required></label><button class="primary">Create project</button></form>
-        <section id="credential" class="credential" hidden aria-label="New project credentials"><h3>Save this secret now</h3><p>This secret identifies your project. Configure it in your SDK; no project ID or project-specific URL is needed. It is shown only once, and only its SHA-256 hash is stored. Regenerating a secret invalidates the previous one.</p><label>Secret<input id="new-secret" readonly></label><button id="dismiss-secret">I’ve saved it</button></section>
-        <div id="projects" class="projects"></div>
+      <section id="dashboards-page" aria-label="Dashboards page" hidden>
+        <section class="panel dashboard-section">
+          <div class="heading"><div><h2>Dashboard pages</h2><p>Build your own views from any project’s event metrics.</p></div></div>
+          <form id="page-form" class="filters"><label>New page name<input id="page-name" maxlength="100" placeholder="e.g. Service health" required></label><button class="primary">Create page</button></form>
+          <div class="page-toolbar"><label>Dashboard page<select id="dashboard-select"><option value="">Choose a page</option></select></label><button id="rename-page" disabled>Rename page</button><button id="delete-page" class="danger" disabled>Delete page</button><button id="add-panel" class="primary" disabled>Add graph</button></div>
+          <div id="dashboard-panels" class="dashboard-grid"><p class="empty">Create a dashboard page to start adding graphs.</p></div>
+        </section>
       </section>
-      <section class="panel" aria-label="Telemetry ingestion">
-        <div class="heading"><div><h2>Send telemetry</h2><p>All projects use one shared HTTPS endpoint. Your bearer secret selects the project.</p></div></div>
-        <label>Shared ingestion endpoint<input id="ingestion-endpoint" readonly></label>
-        <p>Send a <code>POST</code> request with <code>Authorization: Bearer YOUR_SECRET</code>, or configure your SDK with this server’s base URL and your secret. Each event body must include a non-empty <code>distro_id</code>. No project ID or name is required.</p>
-      </section>
-      <section class="panel">
-        <div class="heading"><div><h2>Event stream</h2><p>Newest arrivals first. Expand an event to inspect its payload.</p></div></div>
-        <form id="filter-form" class="filters"><label>Project<select id="project-filter"><option value="">All projects</option></select></label><label>Event type<input id="type-filter" maxlength="100" placeholder="All types"></label><button>Apply filters</button></form>
-        <div id="events"></div><button id="more" hidden>Load older events</button>
+      <section id="events-page" aria-label="Events page" hidden>
+        <section class="panel">
+          <div class="heading"><div><h2>Event stream</h2><p>Newest arrivals first. Expand an event to inspect its payload.</p></div></div>
+          <form id="filter-form" class="filters"><label>Project<select id="project-filter"><option value="">All projects</option></select></label><label>Event type<input id="type-filter" maxlength="100" placeholder="All types"></label><button>Apply filters</button></form>
+          <div id="events"></div><button id="more" hidden>Load older events</button>
+        </section>
       </section>
     </div>
   </main>

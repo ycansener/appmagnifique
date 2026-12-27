@@ -18,13 +18,19 @@ function resetDashboards() {
 }
 
 async function loadDashboards(preferred) {
+  const request = ++dashboardRequest;
   const { dashboards } = await api("/api/dashboards");
-  const selected = preferred || $("dashboard-select").value || new URLSearchParams(location.hash.slice(1)).get("dashboard");
+  if (request !== dashboardRequest) return;
+  const selected = preferred || new URLSearchParams(location.hash.slice(1)).get("dashboard") || $("dashboard-select").value;
   $("dashboard-select").replaceChildren(new Option("Choose a page", ""));
   for (const page of dashboards) $("dashboard-select").add(new Option(`${page.name} (${page.panel_count})`, page.id));
   $("dashboard-select").value = dashboards.some((page) => page.id === selected) ? selected : dashboards[0]?.id || "";
   await loadDashboardPage();
 }
+
+window.addEventListener("hashchange", () => {
+  if (csrf && portalPage === "dashboards") run(loadDashboards);
+});
 
 async function loadDashboardPage() {
   const selected = $("dashboard-select").value;

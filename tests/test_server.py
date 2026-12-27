@@ -185,13 +185,24 @@ class ServerTests(unittest.TestCase):
 
     def test_static_portal_and_health(self):
         self.assertEqual(self.request("GET", "/health")[1], {"status": "ok"})
-        for path, marker in (("/", b"Telemetry dashboard"), ("/app.js", b"loadEvents"), ("/style.css", b":root")):
+        for path, marker in (
+            ("/", b"Telemetry dashboard"),
+            ("/projects", b'id="projects-page"'),
+            ("/dashboards", b'id="dashboards-page"'),
+            ("/events", b'id="events-page"'),
+            ("/app.js", b"loadEvents"),
+            ("/style.css", b":root"),
+        ):
             status, body, headers = self.request("GET", path)
             self.assertEqual(status, 200)
             self.assertIn(marker, body)
             self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
             self.assertIn("script-src 'self'", headers["Content-Security-Policy"])
-        self.assertEqual(self.request("GET", "/missing")[0], 404)
+            self.assertEqual(headers["Cache-Control"], "no-store")
+            if path in ("/", "/projects", "/dashboards", "/events"):
+                self.assertEqual(headers["Content-Type"], "text/html; charset=utf-8")
+        for path in ("/missing", "/projects/missing", "/dashboards/missing", "/events/missing"):
+            self.assertEqual(self.request("GET", path)[0], 404)
         with patch.dict(os.environ, {"APPMAGNIFIQUE_TLS_CERT": "",
                                      "APPMAGNIFIQUE_PORT": str(self.server.server_port)}):
             healthcheck()

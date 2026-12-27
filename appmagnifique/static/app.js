@@ -3,6 +3,12 @@ let csrf = "";
 let nextBefore = null;
 let activeFilters = new URLSearchParams();
 let projectList = [];
+let portalPage = "projects";
+const portalPages = {
+  projects: ["Projects", "Manage your projects and ingestion secrets."],
+  dashboards: ["Dashboards", "Build and explore your saved telemetry dashboards."],
+  events: ["Events", "Inspect and filter the telemetry arriving from your projects."],
+};
 const $ = (id) => document.getElementById(id);
 
 function message(text = "") {
@@ -15,6 +21,7 @@ function showLogin() {
   $("portal").hidden = true;
   $("logout").hidden = true;
   $("login").hidden = false;
+  document.title = "Sign in \u00b7 appmagnifique";
   clearSecret();
   $("projects").replaceChildren();
   $("events").replaceChildren();
@@ -150,23 +157,47 @@ async function loadEvents(older = false) {
   $("more").hidden = !nextBefore;
 }
 
-async function refresh() {
+async function refresh(restoreFilters = false) {
   await loadProjects();
-  activeFilters = new URLSearchParams();
-  if ($("project-filter").value) activeFilters.set("project_id", $("project-filter").value);
-  if ($("type-filter").value.trim()) activeFilters.set("type", $("type-filter").value.trim());
-  await loadEvents();
-  await loadDashboards();
+  if (portalPage === "events") {
+    if (restoreFilters) {
+      const filters = new URLSearchParams(location.search);
+      $("project-filter").value = filters.get("project_id") || "";
+      $("type-filter").value = filters.get("type") || "";
+    }
+    activeFilters = new URLSearchParams();
+    if ($("project-filter").value) activeFilters.set("project_id", $("project-filter").value);
+    if ($("type-filter").value.trim()) activeFilters.set("type", $("type-filter").value.trim());
+    const query = activeFilters.toString();
+    history.replaceState(null, "", `/events${query ? `?${query}` : ""}`);
+    await loadEvents();
+  } else if (portalPage === "dashboards") await loadDashboards();
 }
 
 async function showPortal() {
+  clearSecret();
+  const requested = location.pathname.slice(1);
+  portalPage = Object.hasOwn(portalPages, requested) ? requested
+    : new URLSearchParams(location.hash.slice(1)).has("dashboard") ? "dashboards" : "projects";
+  if (location.pathname === "/") {
+    history.replaceState(null, "", `/${portalPage}${location.search}${location.hash}`);
+  }
+  const [title, description] = portalPages[portalPage];
+  $("page-title").textContent = title;
+  $("page-description").textContent = description;
+  document.title = `${title} \u00b7 appmagnifique`;
+  for (const page of Object.keys(portalPages)) $(`${page}-page`).hidden = page !== portalPage;
+  for (const link of $("portal-nav").querySelectorAll("a")) {
+    if (link.pathname === `/${portalPage}`) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
   const endpoint = new URL("/v1/telemetry", location.origin);
   endpoint.protocol = "https:";
   $("ingestion-endpoint").value = endpoint.href;
   $("login").hidden = true;
   $("portal").hidden = false;
   $("logout").hidden = false;
-  await refresh();
+  await refresh(true);
 }
 
 $("login-form").addEventListener("submit", (event) => {
@@ -200,8 +231,18 @@ $("logout").addEventListener("click", () => run(async () => {
   await api("/api/logout", "POST");
   showLogin();
 }, $("logout")));
-document.addEventListener("DOMContentLoaded", () => run(async () => {
+async function restoreSession() {
   try { csrf = (await api("/api/session")).csrf; }
   catch { showLogin(); return; }
   await showPortal();
-}));
+}
+document.addEventListener("DOMContentLoaded", () => run(restoreSession));
+window.addEventListener("pageshow", (event) => {
+  if (event.persisted) run(restoreSession);
+});
+window.addEventListener("pagehide", () => {
+  clearSecret();
+  $("panel-dialog").close();
+  $("portal").hidden = true;
+  $("logout").hidden = true;
+});

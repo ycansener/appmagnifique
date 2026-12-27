@@ -317,10 +317,14 @@ class Handler(BaseHTTPRequestHandler):
                 db.execute("SELECT 1").fetchone()
             return self.reply(200, {"status": "ok"})
         if method == "GET" and path in (
-                "/", "/app.js", "/dashboards.js", "/charts.js", "/style.css",
+                "/", "/projects", "/dashboards", "/events",
+                "/app.js", "/dashboards.js", "/charts.js", "/style.css",
                 "/favicon.svg", "/icon.svg", "/logo.svg", "/site.webmanifest"):
             file, content_type = {
                 "/": ("index.html", "text/html"),
+                "/projects": ("index.html", "text/html"),
+                "/dashboards": ("index.html", "text/html"),
+                "/events": ("index.html", "text/html"),
                 "/app.js": ("app.js", "text/javascript"),
                 "/dashboards.js": ("dashboards.js", "text/javascript"),
                 "/charts.js": ("charts.js", "text/javascript"),

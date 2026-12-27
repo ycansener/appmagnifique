@@ -33,9 +33,20 @@ python -m appmagnifique
 
 Open **http://localhost:8080** and sign in with the configured password.
 By default, projects are loaded from `APPMAGNIFIQUE_PROJECTS` on startup. The portal
-shows their ingestion endpoints but cannot change environment-managed credentials.
+shows projects and the shared ingestion endpoint but cannot change
+environment-managed credentials.
 Only secret hashes are persisted. To create projects in the portal instead,
 enable [web-managed projects](#web-managed-projects).
+
+## Portal pages
+
+Use the navigation to switch between **Projects** (`/projects`) for onboarding
+and credentials, **Dashboards** (`/dashboards`) for saved dashboard pages and
+graphs, and **Events** (`/events`) for the filterable event stream.
+The home URL opens Projects. Each page supports direct links, reloads, and
+browser back/forward navigation; signing in keeps you on the requested page.
+Event filters are included in the Events URL so they survive reloads and can
+be bookmarked.
 
 ## Docker
 
@@ -289,14 +300,15 @@ without deleting events.
 
 ## Custom dashboard pages
 
-Use **Dashboard pages** to create a named page, then **Add graph** to configure
-each panel. Every panel independently selects its project, event type, metric,
+On **Dashboards**, use **Dashboard pages** to create a named page, then
+**Add graph** to configure each panel. Every panel independently selects its project, event type, metric,
 graph type, calculation, time range, grouping, time bucket, color, and width.
 Supported views are **bar, line, area, pie, table, and single value**. Edit or
 remove panels, move them up/down, or switch between half/full width. Rename or
 delete pages without deleting telemetry. Page definitions and panel order are
 stored in SQLite, not browser storage, and survive reloads and service restarts.
-Pages can be bookmarked using their `#dashboard=...` URL.
+Pages can be bookmarked using `/dashboards#dashboard=...`. Existing
+`/#dashboard=...` bookmarks still open the selected dashboard.
 
 An event type's metric catalogue is the **union (OR)** of all payload fields ever
 received for that event type **within that project**. For example, these two
