@@ -2,6 +2,7 @@
 let csrf = "";
 let nextBefore = null;
 let activeFilters = new URLSearchParams();
+let projectList = [];
 const $ = (id) => document.getElementById(id);
 
 function message(text = "") {
@@ -17,6 +18,7 @@ function showLogin() {
   clearSecret();
   $("projects").replaceChildren();
   $("events").replaceChildren();
+  resetDashboards();
 }
 
 async function api(path, method = "GET", body) {
@@ -72,6 +74,7 @@ function revealSecret(projectId, secret) {
 
 async function loadProjects() {
   const { projects } = await api("/api/projects");
+  projectList = projects;
   $("total").textContent = projects.reduce((sum, p) => sum + p.event_count, 0).toLocaleString();
   $("today").textContent = projects.reduce((sum, p) => sum + p.events_today, 0).toLocaleString();
   $("active").textContent = projects.filter((p) => p.enabled).length;
@@ -149,6 +152,7 @@ async function refresh() {
   if ($("project-filter").value) activeFilters.set("project_id", $("project-filter").value);
   if ($("type-filter").value.trim()) activeFilters.set("type", $("type-filter").value.trim());
   await loadEvents();
+  await loadDashboards();
 }
 
 async function showPortal() {
@@ -190,8 +194,8 @@ $("logout").addEventListener("click", () => run(async () => {
   await api("/api/logout", "POST");
   showLogin();
 }, $("logout")));
-run(async () => {
+document.addEventListener("DOMContentLoaded", () => run(async () => {
   try { csrf = (await api("/api/session")).csrf; }
   catch { showLogin(); return; }
   await showPortal();
-});
+}));

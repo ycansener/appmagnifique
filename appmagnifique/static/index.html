@@ -5,7 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>appmagnifique · Telemetry</title>
   <link rel="stylesheet" href="/style.css">
+  <script src="/charts.js" defer></script>
   <script src="/app.js" defer></script>
+  <script src="/dashboards.js" defer></script>
 </head>
 <body>
   <header><a href="/" class="brand">appmagnifique<span>Telemetry, under your control.</span></a><button id="logout" hidden>Sign out</button></header>
@@ -19,6 +21,12 @@
     <div id="portal" hidden>
       <div class="heading"><div><p class="eyebrow">OVERVIEW</p><h1>Telemetry dashboard</h1><p>Every project, one clear picture.</p></div><button id="refresh">Refresh</button></div>
       <section class="metrics" aria-label="Telemetry summary"><div class="panel"><span>Total events</span><strong id="total">0</strong></div><div class="panel"><span>Events today · UTC</span><strong id="today">0</strong></div><div class="panel"><span>Active projects</span><strong id="active">0</strong></div></section>
+      <section class="panel dashboard-section">
+        <div class="heading"><div><h2>Dashboard pages</h2><p>Build your own views from any project’s event metrics.</p></div></div>
+        <form id="page-form" class="filters"><label>New page name<input id="page-name" maxlength="100" placeholder="e.g. Service health" required></label><button class="primary">Create page</button></form>
+        <div class="page-toolbar"><label>Dashboard page<select id="dashboard-select"><option value="">Choose a page</option></select></label><button id="rename-page" disabled>Rename page</button><button id="delete-page" class="danger" disabled>Delete page</button><button id="add-panel" class="primary" disabled>Add graph</button></div>
+        <div id="dashboard-panels" class="dashboard-grid"><p class="empty">Create a dashboard page to start adding graphs.</p></div>
+      </section>
       <section class="panel">
         <div class="heading"><div><h2>Projects</h2><p>Only registered, enabled projects can send telemetry.</p></div></div>
         <form id="project-form" class="create-form"><label>Project name<input name="name" maxlength="100" placeholder="e.g. My service" required></label><label>Ingestion secret <span class="muted">(optional)</span><input name="secret" type="password" minlength="16" maxlength="256" autocomplete="new-password" placeholder="Leave blank to generate"></label><button class="primary">Create project</button></form>
@@ -32,6 +40,29 @@
       </section>
     </div>
   </main>
+  <dialog id="panel-dialog">
+    <form id="panel-form">
+      <div class="heading"><h2 id="panel-editor-title">Add graph</h2><button id="close-panel" type="button">Cancel</button></div>
+      <p id="panel-error" role="alert" hidden></p>
+      <div class="editor-grid">
+        <label>Graph title<input name="title" maxlength="100" required></label>
+        <label>Graph type<select name="chart_type" aria-label="Graph type"><option value="bar">Bar chart</option><option value="line">Line chart</option><option value="area">Area chart</option><option value="pie">Pie chart</option><option value="table">Table</option><option value="stat">Single value</option></select></label>
+        <label>Graph project<select id="graph-project" name="project_id" aria-label="Graph project" required></select></label>
+        <label>Graph event type<select id="graph-event-type" name="event_type" aria-label="Graph event type" required></select></label>
+        <label>Graph metric<select id="graph-metric" name="metric" aria-label="Graph metric" required></select></label>
+        <label>Calculation<select name="aggregation" aria-label="Calculation"><option value="raw">Raw values</option><option value="count">Count non-null values</option><option value="sum">Sum</option><option value="avg">Average</option><option value="min">Minimum</option><option value="max">Maximum</option><option value="latest">Latest value</option></select></label>
+        <label>Group by<select id="graph-group-by" name="group_by" aria-label="Group by"><option value="time">Time</option><option value="client">Client ID</option><option value="metric">Another metric</option><option value="all">All events</option></select></label>
+        <label>Grouping metric<select id="graph-group-metric" name="group_metric" aria-label="Grouping metric"></select></label>
+        <label>Time bucket<select name="bucket" aria-label="Time bucket"><option value="60">1 minute</option><option value="300">5 minutes</option><option value="3600" selected>1 hour</option><option value="86400">1 day</option></select></label>
+        <label>Time range<select name="time_range" aria-label="Time range"><option value="3600">Last hour</option><option value="86400" selected>Last 24 hours</option><option value="604800">Last 7 days</option><option value="2592000">Last 30 days</option><option value="0">All time</option></select></label>
+        <label>Panel width<select name="width" aria-label="Panel width"><option value="half">Half page</option><option value="full">Full page</option></select></label>
+        <label>Graph color<input name="color" type="color" value="#086f68"></label>
+      </div>
+      <label class="formula-label">Arithmetic formula (optional)<input name="formula" maxlength="500" placeholder='e.g. value / 1000 or metric("/errors") / metric("/requests") * 100'></label>
+      <p class="muted">Use <code>value</code> for the selected metric or <code>metric("/path")</code> for another metric. Formulas run per event before aggregation. Missing fields and invalid arithmetic are skipped, not treated as zero.</p>
+      <button id="save-panel" class="primary" disabled>Save graph</button>
+    </form>
+  </dialog>
   <footer>Self-hosted. Project-scoped. Yours.</footer>
 </body>
 </html>

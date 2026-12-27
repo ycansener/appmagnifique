@@ -20,6 +20,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from . import dashboards
+
 
 MAX_BODY = 256 * 1024
 SESSION_TTL = 8 * 60 * 60
@@ -72,6 +74,7 @@ class Store:
             for column in ("client_id", "client_public_key"):
                 if column not in columns:
                     db.execute(f"ALTER TABLE telemetry ADD COLUMN {column} TEXT")
+            dashboards.initialize(db)
 
     @contextmanager
     def connect(self):
@@ -268,7 +271,7 @@ class Handler(BaseHTTPRequestHandler):
     def dispatch(self):
         try:
             self.route()
-        except APIError as error:
+        except (APIError, dashboards.DashboardError) as error:
             self.reply(error.status, {"error": error.message})
         except (TimeoutError, ConnectionError):
             self.close_connection = True
@@ -284,10 +287,12 @@ class Handler(BaseHTTPRequestHandler):
             with self.server.store.connect() as db:
                 db.execute("SELECT 1").fetchone()
             return self.reply(200, {"status": "ok"})
-        if method == "GET" and path in ("/", "/app.js", "/style.css"):
+        if method == "GET" and path in ("/", "/app.js", "/dashboards.js", "/charts.js", "/style.css"):
             file, content_type = {
                 "/": ("index.html", "text/html"),
                 "/app.js": ("app.js", "text/javascript"),
+                "/dashboards.js": ("dashboards.js", "text/javascript"),
+                "/charts.js": ("charts.js", "text/javascript"),
                 "/style.css": ("style.css", "text/css"),
             }[path]
             return self.reply(200, (STATIC / file).read_bytes(), content_type=content_type)
@@ -310,12 +315,70 @@ class Handler(BaseHTTPRequestHandler):
                 return self.projects()
             if method == "POST":
                 return self.create_project()
+        event_types = re.fullmatch(r"/api/projects/([a-f0-9]{32})/event-types", path)
+        if method == "GET" and event_types:
+            with self.server.store.connect() as db:
+                result = dashboards.catalogue(db, event_types[1])
+            return self.reply(200, result)
+        if path == "/api/dashboards" or path.startswith("/api/dashboards/"):
+            return self.dashboard_route(path)
         project = re.fullmatch(r"/api/projects/([a-f0-9]{32})(/secret)?", path)
         if project:
             return self.update_project(project[1], bool(project[2]))
         if method == "GET" and path == "/api/telemetry":
             return self.telemetry(parse_qs(parsed.query))
         raise APIError(404, "Not found.")
+
+    def dashboard_route(self, path):
+        match = re.fullmatch(r"/api/dashboards(?:/([a-f0-9]{32})(?:/(panels)(?:/([a-f0-9]{32})(/data)?)?)?)?", path)
+        if not match:
+            raise APIError(404, "Not found.")
+        dashboard_id, panels, panel_id, data_route = match.groups()
+        method = self.command
+        status = 200
+        with self.server.store.connect() as db:
+            if method != "GET":
+                db.execute("BEGIN IMMEDIATE")
+            if not dashboard_id:
+                if method == "GET":
+                    result = {"dashboards": [dict(row) for row in db.execute(
+                        """SELECT d.*, COUNT(p.id) AS panel_count FROM dashboards d
+                        LEFT JOIN dashboard_panels p ON p.dashboard_id = d.id
+                        GROUP BY d.id ORDER BY d.created_at, d.id""")]}
+                elif method == "POST":
+                    result, status = dashboards.create_page(db, self.body()), 201
+                else:
+                    raise APIError(405, "Use GET or POST.")
+            elif not panels:
+                if method == "GET":
+                    result = dashboards.page(db, dashboard_id)
+                elif method == "PATCH":
+                    result = dashboards.update_page(db, dashboard_id, self.body())
+                elif method == "DELETE":
+                    dashboards.page(db, dashboard_id)
+                    db.execute("DELETE FROM dashboards WHERE id = ?", (dashboard_id,))
+                    result = {"ok": True}
+                else:
+                    raise APIError(405, "Use GET, PATCH, or DELETE.")
+            elif not panel_id and method == "POST":
+                result, status = dashboards.save_panel(db, dashboard_id, self.body()), 201
+            elif panel_id and data_route and method == "GET":
+                result = dashboards.query_panel(db, dashboard_id, panel_id)
+            elif panel_id and not data_route:
+                if method == "PATCH":
+                    result = dashboards.save_panel(db, dashboard_id, self.body(), panel_id)
+                elif method == "DELETE":
+                    dashboards.page(db, dashboard_id)
+                    deleted = db.execute("DELETE FROM dashboard_panels WHERE id = ? AND dashboard_id = ?",
+                                         (panel_id, dashboard_id)).rowcount
+                    if not deleted:
+                        raise APIError(404, "Panel not found.")
+                    result = {"ok": True}
+                else:
+                    raise APIError(405, "Use PATCH or DELETE.")
+            else:
+                raise APIError(405, "Unsupported dashboard operation.")
+        return self.reply(status, result)
 
     def projects(self):
         with self.server.store.connect() as db:
@@ -393,7 +456,9 @@ class Handler(BaseHTTPRequestHandler):
             if not project or not valid or not project["enabled"]:
                 raise APIError(401, "Unknown, disabled, or unauthorized project.")
             data = self.body()
-            event_type = data.get("type")
+            event_type = data.get("event_type", data.get("type"))
+            if "type" in data and "event_type" in data and data["type"] != data["event_type"]:
+                raise APIError(400, "type and event_type must match when both are supplied.")
             payload = data.get("payload")
             if not isinstance(event_type, str) or not 1 <= len(event_type.strip()) <= 100:
                 raise APIError(400, "Type must contain 1–100 characters.")
@@ -421,6 +486,7 @@ class Handler(BaseHTTPRequestHandler):
             """, (project_id, event_type.strip(), json.dumps(payload, allow_nan=False), occurred, received,
                   metadata["client_id"], metadata["client_public_key"]))
             event_id = cursor.lastrowid
+            dashboards.record_metrics(db, project_id, event_type.strip(), payload)
         self.reply(201, {"id": event_id, "received_at": received})
 
     def telemetry(self, query):

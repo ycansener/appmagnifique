@@ -11,10 +11,12 @@ import threading
 import time
 import unittest
 from contextlib import closing
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
 from appmagnifique.healthcheck import main as healthcheck
+from appmagnifique import dashboards
 from appmagnifique.server import MAX_BODY, Server, Store
 
 
@@ -306,7 +308,7 @@ class ServerTests(unittest.TestCase):
                     received_at TEXT NOT NULL);
                 INSERT INTO projects VALUES ('old', 'Legacy', 'hash', 1, '2026-12-27');
                 INSERT INTO telemetry (project_id, type, payload, occurred_at, received_at)
-                    VALUES ('old', 'old-event', '{}', '2026-12-27', '2026-12-27');
+                    VALUES ('old', 'old-event', '{"duration":12}', '2026-12-27', '2026-12-27');
             """)
         store = Store(old_path)
         with store.connect() as db:
@@ -314,6 +316,7 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(row["type"], "old-event")
             self.assertIsNone(row["client_id"])
             self.assertIsNone(row["client_public_key"])
+            self.assertEqual(dashboards.catalogue(db, "old")["event_types"][0]["metrics"][1]["path"], "/duration")
         Store(old_path)
         with store.connect() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM telemetry").fetchone()[0], 1)
@@ -353,6 +356,142 @@ class ServerTests(unittest.TestCase):
         with patch.dict(os.environ, {"APPMAGNIFIQUE_TLS_CERT": str(cert),
                                      "APPMAGNIFIQUE_PORT": str(self.server.server_port)}):
             healthcheck()
+
+    def dashboard(self, name="Service health"):
+        status, result, _ = self.request("POST", "/api/dashboards", {"name": name})
+        self.assertEqual(status, 201)
+        return result
+
+    def graph(self, page, project, **overrides):
+        config = {"title": "Duration", "project_id": project["id"], "event_type": "request",
+                  "metric": "/duration", "chart_type": "bar", "aggregation": "sum",
+                  "time_range": 0, "group_by": "all", **overrides}
+        status, result, _ = self.request("POST", f"/api/dashboards/{page['id']}/panels", config)
+        self.assertEqual(status, 201, result)
+        return result
+
+    def graph_data(self, page, panel):
+        return self.request("GET", f"/api/dashboards/{page['id']}/panels/{panel['id']}/data")
+
+    def test_event_type_alias_and_metric_union_are_project_scoped(self):
+        self.login()
+        first, second = self.project(), self.project("Other project")
+        self.assertEqual(self.ingest(first, {"event_type": "request", "payload": {"duration": 10, "nested": {"a/b~c": 2}}})[0], 201)
+        self.assertEqual(self.ingest(first, {"type": "request", "payload": {"status": "ok", "duration": "slow"}})[0], 201)
+        self.ingest(first, {"type": "other", "payload": {"unrelated": 5}})
+        self.ingest(second, {"type": "request", "payload": {"private": 5}})
+        self.assertEqual(self.ingest(first, {"type": "request", "event_type": "wrong", "payload": {"rejected": 1}})[0], 400)
+        self.assertEqual(self.ingest(first, {"type": "request", "payload": {"unauthorized": 1}}, secret="wrong")[0], 401)
+        types = self.request("GET", f"/api/projects/{first['id']}/event-types")[1]["event_types"]
+        request = next(item for item in types if item["type"] == "request")
+        fields = {field["path"]: field for field in request["metrics"]}
+        self.assertEqual(set(fields), {"$events", "/duration", "/nested/a~1b~0c", "/status"})
+        self.assertEqual(fields["/duration"]["kinds"], ["number", "string"])
+        self.assertTrue(fields["/duration"]["numeric"])
+        self.assertNotIn("/unrelated", fields)
+        self.server.store = Store(self.path)
+        self.assertEqual(self.request("GET", f"/api/projects/{first['id']}/event-types")[1]["event_types"], types)
+
+    def test_dashboard_pages_panels_and_layout_persist(self):
+        self.login()
+        project = self.project()
+        self.ingest(project, {"type": "request", "payload": {"duration": 10}})
+        page, other = self.dashboard(), self.dashboard("Other page")
+        first, second = self.graph(page, project), self.graph(page, project, chart_type="line")
+        self.assertEqual(self.request("GET", "/api/dashboards")[1]["dashboards"][0]["panel_count"], 2)
+        result = self.request("PATCH", f"/api/dashboards/{page['id']}",
+                              {"name": "Renamed", "panel_order": [second["id"], first["id"]]})
+        self.assertEqual(result[0], 200)
+        self.assertEqual([panel["id"] for panel in result[1]["panels"]], [second["id"], first["id"]])
+        self.assertEqual(self.request("PATCH", f"/api/dashboards/{page['id']}/panels/{first['id']}",
+                                      {"width": "full", "title": "Edited"})[0], 200)
+        self.server.store = Store(self.path)
+        persisted = self.request("GET", f"/api/dashboards/{page['id']}")[1]
+        self.assertEqual(persisted["name"], "Renamed")
+        self.assertEqual(persisted["panels"][1]["width"], "full")
+        self.assertEqual(self.request("DELETE", f"/api/dashboards/{other['id']}/panels/{first['id']}")[0], 404)
+        self.assertEqual(self.request("DELETE", f"/api/dashboards/{page['id']}/panels/{first['id']}")[0], 200)
+        self.assertEqual(self.request("DELETE", f"/api/dashboards/{page['id']}")[0], 200)
+        self.assertEqual(len(self.request("GET", "/api/telemetry")[1]["events"]), 1)
+        with self.store.connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM dashboard_panels").fetchone()[0], 0)
+
+    def test_graph_aggregations_raw_and_project_event_isolation(self):
+        self.login()
+        first, second = self.project(), self.project("Other")
+        for payload in ({"duration": 10}, {"duration": 30}, {"different": 1}, {"duration": "invalid"}):
+            self.ingest(first, {"type": "request", "payload": payload})
+        self.ingest(first, {"type": "unrelated", "payload": {"duration": 1000}})
+        self.ingest(second, {"type": "request", "payload": {"duration": 2000}})
+        page = self.dashboard()
+        for operation, expected in (("sum", 40), ("avg", 20), ("min", 10), ("max", 30), ("latest", 30), ("count", 3)):
+            panel = self.graph(page, first, aggregation=operation)
+            result = self.graph_data(page, panel)
+            self.assertEqual(result[0], 200)
+            self.assertEqual(result[1]["points"][0]["value"], expected, operation)
+            self.assertEqual(result[1]["scanned"], 4)
+        panel = self.graph(page, first, aggregation="raw", chart_type="table")
+        points = self.graph_data(page, panel)[1]["points"]
+        self.assertEqual([point["value"] for point in points], [10, 30, "invalid"])
+        self.assertTrue(all("client_id" in point and "event_id" in point for point in points))
+        count = self.graph(page, first, metric="$events", aggregation="sum")
+        self.assertEqual(self.graph_data(page, count)[1]["points"][0]["value"], 4)
+
+    def test_graph_arithmetic_missing_values_and_zero_division(self):
+        self.login()
+        project = self.project()
+        for payload in ({"duration": 20, "requests": 4}, {"duration": 30, "requests": 0},
+                        {"duration": 40}, {"duration": 10, "requests": 2}):
+            self.ingest(project, {"type": "request", "payload": payload})
+        page = self.dashboard()
+        panel = self.graph(page, project, formula='value / metric("/requests") * 100', aggregation="avg")
+        result = self.graph_data(page, panel)[1]
+        self.assertEqual(result["points"][0]["value"], 500)
+        self.assertEqual(result["skipped"], 2)
+        panel = self.graph(page, project, formula='(metric("/duration") + 5) * 2 - 10', aggregation="raw")
+        self.assertEqual([point["value"] for point in self.graph_data(page, panel)[1]["points"]], [40, 60, 80, 20])
+
+    def test_graph_time_and_category_grouping(self):
+        self.login()
+        project = self.project()
+        for hour, status, duration in ((8, "ok", 10), (8, "bad", 20), (9, "ok", 30)):
+            self.ingest(project, {"type": "request", "payload": {"duration": duration, "status": status},
+                                 "timestamp": f"2026-12-27T{hour:02}:10:00Z"})
+        page = self.dashboard()
+        timed = self.graph(page, project, group_by="time", bucket=3600, chart_type="line")
+        points = self.graph_data(page, timed)[1]["points"]
+        self.assertEqual([point["value"] for point in points], [30, 30])
+        self.assertEqual(points[0]["label"], "2026-12-27T08:00:00+00:00")
+        category = self.graph(page, project, group_by="metric", group_metric="/status", chart_type="pie")
+        self.assertEqual(self.graph_data(page, category)[1]["points"],
+                         [{"label": "ok", "value": 40}, {"label": "bad", "value": 20}])
+        recent = self.graph(page, project, time_range=3600)
+        with self.store.connect() as db:
+            result = dashboards.query_panel(db, page["id"], recent["id"],
+                                             current_time=datetime.fromisoformat("2026-12-27T09:30:00+00:00"))
+        self.assertEqual(result["points"][0]["value"], 30)
+
+    def test_graph_validation_auth_and_atomic_layout_update(self):
+        self.assertEqual(self.request("GET", "/api/dashboards")[0], 401)
+        self.login()
+        project = self.project()
+        self.ingest(project, {"type": "request", "payload": {"duration": 10, "status": "ok"}})
+        page = self.dashboard()
+        panel = self.graph(page, project)
+        path = f"/api/dashboards/{page['id']}/panels/{panel['id']}"
+        for update in ({"chart_type": "unsupported"}, {"metric": "/unknown"}, {"bucket": True},
+                       {"event_type": "unrelated"}, {"formula": '__import__("os").system("echo unsafe")'},
+                       {"formula": 'metric("/unknown") + 1'}, {"formula": "value ** 1000"},
+                       {"formula": "value.__class__"}, {"metric": "/status"}, {"color": "red"}):
+            self.assertEqual(self.request("PATCH", path, update)[0], 400, update)
+        self.assertEqual(self.request("PATCH", path, {"title": "Forbidden"}, {"X-CSRF-Token": ""})[0], 403)
+        self.assertEqual(self.request("PATCH", f"/api/dashboards/{page['id']}",
+                                      {"name": "Must roll back", "panel_order": []})[0], 400)
+        self.assertEqual(self.request("GET", f"/api/dashboards/{page['id']}")[1]["name"], "Service health")
+        with patch.object(dashboards, "MAX_QUERY_EVENTS", 0):
+            self.assertEqual(self.graph_data(page, panel)[0], 422)
+        self.request("DELETE", f"/api/projects/{project['id']}")
+        self.assertEqual(self.request("GET", f"/api/dashboards/{page['id']}")[1]["panels"], [])
 
 
 if __name__ == "__main__":

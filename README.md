@@ -87,6 +87,10 @@ authentication. Do not send private keys. Missing or invalid fields return
 `400` without storing an event. This tightens the initial API contract:
 existing callers must now supply all five fields and use HTTPS.
 
+`event_type` is also accepted as an alias for `type`. Supply either field;
+if both are supplied their values must match. Payload fields are automatically
+discovered as metrics for that project and event type.
+
 The dashboard groups counts by project and shows total events, events received
 today (UTC), active projects, and the most recent arrivals. Filter the stream
 by project and exact event type; load older events with cursor pagination.
@@ -95,6 +99,85 @@ Refresh explicitly to fetch new arrivals.
 You can rename, pause/re-enable, rotate credentials, or permanently delete
 projects and their telemetry. Rotating a secret immediately invalidates the
 previous credential without deleting events.
+
+## Custom dashboard pages
+
+Use **Dashboard pages** to create a named page, then **Add graph** to configure
+each panel. Every panel independently selects its project, event type, metric,
+graph type, calculation, time range, grouping, time bucket, color, and width.
+Supported views are **bar, line, area, pie, table, and single value**. Edit or
+remove panels, move them up/down, or switch between half/full width. Rename or
+delete pages without deleting telemetry. Page definitions and panel order are
+stored in SQLite, not browser storage, and survive reloads and service restarts.
+Pages can be bookmarked using their `#dashboard=...` URL.
+
+An event type's metric catalogue is the **union (OR)** of all payload fields ever
+received for that event type **within that project**. For example, these two
+`request.completed` payloads:
+
+```json
+{"duration_ms": 42, "status": "ok"}
+{"duration_ms": 80, "bytes": 1024}
+```
+
+make `duration_ms`, `status`, and `bytes` available. Fields absent from an event
+are missing, not zero. Discovery is not limited to the chart's time range or the
+event stream's most recent page. Existing telemetry is backfilled on upgrade.
+Fields are represented by JSON Pointer paths, e.g. `/duration_ms` or
+`/http/duration_ms`; `/` and `~` inside field names are escaped as `~1` and `~0`.
+Arrays and empty objects remain single values for tables. The catalogue tracks
+all observed value kinds; numeric chart calculations ignore nonnumeric values.
+`$events` is a built-in metric with value `1` on every event, useful for event counts.
+
+Choose **raw values** to place actual stored values in a graph/table, or **count,
+sum, average, minimum, maximum, or latest** to calculate results per group.
+Count includes non-null values of any kind; the numeric calculations require
+numbers, and booleans are not numbers. Group by event occurrence time (UTC),
+client ID, another metric such as `/status`, or all events together. `latest`
+uses occurrence time with event ID as a tie-breaker. Single-value panels display
+the final group; select **All events** to summarize the whole selected time range.
+Pie charts require nonnegative numeric values and a nonzero total.
+
+Optional formulas apply **per event before aggregation**:
+
+```text
+value / 1000
+metric("/errors") / metric("/requests") * 100
+(metric("/duration_ms") + 5) * 2
+```
+
+`value` is the selected metric. Use `metric("/path")` to combine metrics from the
+same event. Only numeric constants, `+`, `-`, `*`, `/`, `%`, unary signs, and
+parentheses are supported. There is no code execution or arbitrary SQL.
+Missing/nonnumeric operands, division by zero, and nonfinite formula results
+are skipped and reported on the panel. Formulas cannot join separate events or
+different projects. Numeric aggregation overflow produces `null`, not infinity.
+
+Time ranges are the last hour, 24 hours, 7 days, 30 days, or all time. Time
+buckets are 1 minute, 5 minutes, 1 hour, or 1 day; raw values retain their actual
+timestamps. Click **Refresh** to fetch new telemetry and update graphs. Each
+panel is limited to 50,000 scanned events and 1,000 output points/groups.
+Exceeding a limit produces a visible error, never silently truncated results:
+narrow the time range or aggregate raw values. Deleting a project also removes
+its panels and metric catalogue, while preserving unrelated pages and panels.
+
+The authenticated admin API exposes:
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /api/projects/{id}/event-types` | Event types and their union of metrics |
+| `GET/POST /api/dashboards` | List/create pages |
+| `GET/PATCH/DELETE /api/dashboards/{id}` | Read, rename/reorder, or delete a page |
+| `POST /api/dashboards/{id}/panels` | Create a graph |
+| `PATCH/DELETE /api/dashboards/{id}/panels/{panel_id}` | Edit/remove a graph |
+| `GET /api/dashboards/{id}/panels/{panel_id}/data` | Query graph values |
+
+Page reordering accepts `{"panel_order":["PANEL_ID_1","PANEL_ID_2"]}` containing
+every panel exactly once. Panel definitions require `title`, `chart_type`,
+`project_id`, `event_type`, `metric`, and `aggregation`; optional fields are
+`formula`, `group_by`, `group_metric`, `bucket` (seconds), `time_range` (seconds,
+`0` for all time), `width` (`half`/`full`), and `color` (six-digit hex).
+These APIs use the same admin session and CSRF protection as project management.
 
 ## Configuration and data ownership
 
@@ -222,8 +305,19 @@ python -m compileall -q appmagnifique tests
 Tests exercise the actual HTTP API against isolated, temporary SQLite databases.
 GitHub Actions runs them on Linux and Windows.
 
-An optional browser regression is included in `tests/browser.cjs`. With Node.js,
-Playwright, and its Chromium browser available, run `node tests/browser.cjs`.
+The browser regression in `tests/browser.cjs` verifies all six graph types,
+metric discovery, formulas, editing, sizing, ordering, persistence, and ingestion.
+With Node.js available:
+
+```sh
+npm ci
+npx playwright install chromium
+npm run check:js
+npm run test:browser
+```
+
+These are development-only dependencies; the running service needs no Node.js
+or Python packages. GitHub Actions also runs the browser regression on Linux.
 Set `PYTHON_BIN`, `BROWSER_EXECUTABLE`, or `OPENSSL_BIN` to use alternate
 executables. OpenSSL is used only to generate temporary test certificates;
 the service itself does not require it. The browser check exercises native

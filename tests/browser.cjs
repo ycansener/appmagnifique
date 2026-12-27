@@ -14,6 +14,7 @@ async function main() {
   const password = "browser-test-admin-password";
   let server;
   let browser;
+  let page;
   try {
     const cert = path.join(temp, "cert.pem");
     const key = path.join(temp, "key.pem");
@@ -59,11 +60,14 @@ async function main() {
     assert.equal((await request(`${base}/health`)).statusCode, 200);
     browser = await chromium.launch({
       headless: true,
+      timeout: 15000,
       ...(process.env.BROWSER_EXECUTABLE ? { executablePath: process.env.BROWSER_EXECUTABLE } : {}),
     });
-    const page = await browser.newPage({ ignoreHTTPSErrors: true });
+    page = await browser.newPage({ ignoreHTTPSErrors: true });
+    page.setDefaultTimeout(10000);
+    page.setDefaultNavigationTimeout(15000);
     const errors = [];
-    page.on("pageerror", (error) => errors.push(error.message));
+    page.on("pageerror", (error) => { errors.push(error.message); console.error("Browser page error:", error.message); });
     await page.goto(base);
     await page.getByLabel("Admin password").fill(password);
     await page.getByRole("button", { name: "Sign in", exact: true }).click();
@@ -77,7 +81,7 @@ async function main() {
     assert.ok(endpoint.startsWith("https://"));
     const ingest = await request(endpoint, {
       method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${secret}` },
-      body: JSON.stringify({ type: "browser.event", payload: { message: "<script>throw Error('unsafe')</script>", duration: 42 },
+      body: JSON.stringify({ type: "browser.event", payload: { message: "<script>throw Error('unsafe')</script>", duration: 42, status: "ok" },
         client_id: "browser-client", client_public_key: "browser-public-key", timestamp: "2026-12-27T08:00:00Z" }),
     });
     assert.equal(ingest.statusCode, 201);
@@ -97,6 +101,65 @@ async function main() {
     await page.locator("#type-filter").fill("browser.event");
     await page.getByRole("button", { name: "Apply filters" }).click();
     await page.locator("#events summary").waitFor();
+    assert.equal((await request(endpoint, {
+      method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${secret}` },
+      body: JSON.stringify({ event_type: "browser.event", payload: { duration: 21, requests: 2, status: "bad" },
+        client_id: "other-client", client_public_key: "other-public-key", timestamp: "2026-12-27T09:00:00Z" }),
+    })).statusCode, 201);
+    await page.getByLabel("New page name", { exact: true }).fill("Browser dashboard");
+    await page.getByRole("button", { name: "Create page", exact: true }).click();
+    await page.getByText("This page is empty. Add a graph to visualize an event metric.").waitFor();
+    for (const chartType of ["bar", "line", "area", "pie", "table", "stat"]) {
+      console.log(`Checking ${chartType} dashboard panel.`);
+      await page.getByRole("button", { name: "Add graph", exact: true }).click();
+      await page.waitForFunction(() => !document.getElementById("save-panel").disabled);
+      await page.getByLabel("Graph title", { exact: true }).fill(`${chartType} duration`);
+      await page.getByLabel("Graph type", { exact: true }).selectOption(chartType);
+      await page.getByLabel("Graph event type", { exact: true }).selectOption("browser.event");
+      assert.equal(await page.locator('#graph-metric option[value="/requests"]').count(), 1);
+      assert.equal(await page.locator('#graph-metric option[value="/message"]').count(), 1);
+      await page.getByLabel("Graph metric", { exact: true }).selectOption("/duration");
+      await page.getByLabel("Calculation", { exact: true }).selectOption(chartType === "table" ? "raw" : chartType === "line" ? "avg" : "sum");
+      await page.getByLabel("Group by", { exact: true }).selectOption(chartType === "pie" ? "metric" : "all");
+      if (chartType === "pie") await page.getByLabel("Grouping metric", { exact: true }).selectOption("/status");
+      if (chartType === "line") await page.getByLabel("Arithmetic formula (optional)", { exact: true }).fill('value / metric("/requests")');
+      await page.getByLabel("Time range", { exact: true }).selectOption("0");
+      console.log(`Saving ${chartType} dashboard panel.`);
+      await page.getByRole("button", { name: "Save graph", exact: true }).click();
+      await page.locator("#panel-dialog").waitFor({ state: "hidden" });
+      await page.getByRole("heading", { name: `${chartType} duration`, exact: true }).waitFor();
+    }
+    await page.waitForFunction(() => document.querySelectorAll(".graph-note").length === 6);
+    assert.equal(await page.locator(".graph-panel").count(), 6);
+    assert.equal(await page.locator(".chart-stat").textContent(), "63");
+    const lineCard = page.locator(".graph-panel").filter({ has: page.getByRole("heading", { name: "line duration", exact: true }) });
+    assert.ok((await lineCard.locator(".graph-note").textContent()).includes("1 missing/invalid"));
+    assert.equal(await lineCard.locator("svg title").first().textContent(), "All events: 10.5");
+    const barCard = page.locator(".graph-panel").filter({ has: page.getByRole("heading", { name: "bar duration", exact: true }) });
+    await barCard.getByRole("button", { name: "Edit", exact: true }).click();
+    await page.waitForFunction(() => !document.getElementById("save-panel").disabled);
+    await page.getByLabel("Graph title", { exact: true }).fill("Edited duration");
+    await page.getByLabel("Panel width", { exact: true }).selectOption("full");
+    await page.getByRole("button", { name: "Save graph", exact: true }).click();
+    await page.locator("#panel-dialog").waitFor({ state: "hidden" });
+    const editedCard = page.locator(".graph-panel").filter({ has: page.getByRole("heading", { name: "Edited duration", exact: true }) });
+    await editedCard.waitFor();
+    assert.ok((await editedCard.getAttribute("class")).includes("full"));
+    await editedCard.getByRole("button", { name: "Move down", exact: true }).click();
+    await page.waitForFunction(() => document.querySelectorAll(".graph-panel")[1]?.querySelector("h3")?.textContent === "Edited duration");
+    await page.reload();
+    await page.waitForFunction(() => document.querySelectorAll(".graph-note").length === 6);
+    assert.equal(await page.locator(".graph-panel").nth(1).locator("h3").textContent(), "Edited duration");
+    assert.ok((await page.locator(".graph-panel").nth(1).getAttribute("class")).includes("full"));
+    const timePositions = await page.evaluate(() => {
+      const container = document.createElement("div");
+      ChartRenderer.render(container, { chart_type: "line", group_by: "time", title: "Time axis", color: "#086f68" }, {
+        points: [{ label: "2026-12-27T08:00:00Z", value: 1 }, { label: "2026-12-27T08:01:00Z", value: 2 },
+          { label: "2026-12-27T09:00:00Z", value: 3 }],
+      });
+      return [...container.querySelectorAll("circle")].map((point) => Number(point.getAttribute("cx")));
+    });
+    assert.ok(timePositions[1] - timePositions[0] < (timePositions[2] - timePositions[1]) / 50);
     await page.getByRole("button", { name: "Pause", exact: true }).click();
     await page.getByRole("button", { name: "Enable", exact: true }).waitFor();
     assert.equal((await request(endpoint, {
@@ -107,8 +170,11 @@ async function main() {
     await page.locator("#login").waitFor({ state: "visible" });
     assert.equal(await page.locator("#projects").textContent(), "");
     assert.deepEqual(errors, []);
-    console.log("Browser regression passed: HTTPS login, project creation, ingestion, client metadata, safe payload display, filters, pause, logout.");
+  } catch (error) {
+    console.error("Browser regression failed before cleanup:", error);
+    throw error;
   } finally {
+    if (page && !page.isClosed()) await page.close();
     if (browser) await browser.close();
     if (server && server.exitCode === null) {
       const stopped = new Promise((resolve) => server.once("exit", resolve));
@@ -117,6 +183,7 @@ async function main() {
     }
     await rm(temp, { recursive: true, force: true });
   }
+  console.log("Browser regression passed: HTTPS ingestion, metric union, six graph types, formulas, editing, sizing, ordering, reload persistence, filters, pause, logout.");
 }
 
 main().catch((error) => { console.error(error); process.exitCode = 1; });
