@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>appmagnifique · Telemetry</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header><a href="/" class="brand">appmagnifique<span>Telemetry, under your control.</span></a><button id="logout" hidden>Sign out</button></header>
+  <main>
+    <p id="message" role="status" hidden></p>
+    <section id="login" class="login panel">
+      <p class="eyebrow">YOUR TELEMETRY HOME</p>
+      <h1>Welcome back.</h1><p>Manage your projects. Understand what’s happening.</p>
+      <form id="login-form"><label>Admin password<input name="password" type="password" autocomplete="current-password" required></label><button class="primary">Sign in</button></form>
+    </section>
+    <div id="portal" hidden>
+      <div class="heading"><div><p class="eyebrow">OVERVIEW</p><h1>Telemetry dashboard</h1><p>Every project, one clear picture.</p></div><button id="refresh">Refresh</button></div>
+      <section class="metrics" aria-label="Telemetry summary"><div class="panel"><span>Total events</span><strong id="total">0</strong></div><div class="panel"><span>Events today · UTC</span><strong id="today">0</strong></div><div class="panel"><span>Active projects</span><strong id="active">0</strong></div></section>
+      <section class="panel">
+        <div class="heading"><div><h2>Projects</h2><p>Only registered, enabled projects can send telemetry.</p></div></div>
+        <form id="project-form" class="create-form"><label>Project name<input name="name" maxlength="100" placeholder="e.g. My service" required></label><label>Ingestion secret <span class="muted">(optional)</span><input name="secret" type="password" minlength="16" maxlength="256" autocomplete="new-password" placeholder="Leave blank to generate"></label><button class="primary">Create project</button></form>
+        <section id="credential" class="credential" hidden aria-label="New project credentials"><h3>Save this secret now</h3><p>It is shown only once. Send telemetry to the endpoint below with <code>Authorization: Bearer YOUR_SECRET</code>.</p><label>Secret<input id="new-secret" readonly></label><label>Endpoint<input id="new-endpoint" readonly></label><button id="dismiss-secret">I’ve saved it</button></section>
+        <div id="projects" class="projects"></div>
+      </section>
+      <section class="panel">
+        <div class="heading"><div><h2>Event stream</h2><p>Newest arrivals first. Expand an event to inspect its payload.</p></div></div>
+        <form id="filter-form" class="filters"><label>Project<select id="project-filter"><option value="">All projects</option></select></label><label>Event type<input id="type-filter" maxlength="100" placeholder="All types"></label><button>Apply filters</button></form>
+        <div id="events"></div><button id="more" hidden>Load older events</button>
+      </section>
+    </div>
+  </main>
+  <footer>Self-hosted. Project-scoped. Yours.</footer>
+</body>
+</html>

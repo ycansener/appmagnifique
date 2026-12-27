@@ -1,0 +1,427 @@
+import hashlib
+import hmac
+import json
+import logging
+import math
+import os
+import re
+import secrets
+import socket
+import sqlite3
+import threading
+import time
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from http.cookies import SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+
+MAX_BODY = 256 * 1024
+SESSION_TTL = 8 * 60 * 60
+STATIC = Path(__file__).with_name("static")
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def secret_hash(value):
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def finite_number(value):
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError("JSON numbers must be finite.")
+    return number
+
+
+class Store:
+    def __init__(self, path):
+        self.path = str(path)
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        with self.connect() as db:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS projects (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    secret_hash TEXT NOT NULL,
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS telemetry (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                    type TEXT NOT NULL,
+                    payload TEXT NOT NULL,
+                    occurred_at TEXT NOT NULL,
+                    received_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS telemetry_project_id
+                    ON telemetry(project_id, id DESC);
+                CREATE INDEX IF NOT EXISTS telemetry_received_at
+                    ON telemetry(received_at);
+            """)
+
+    @contextmanager
+    def connect(self):
+        db = sqlite3.connect(self.path, timeout=10)
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys=ON")
+        try:
+            with db:
+                yield db
+        finally:
+            db.close()
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, address, store, password, secure_cookie=False):
+        super().__init__(address, Handler)
+        self.store = store
+        self.password_hash = secret_hash(password)
+        self.secure_cookie = secure_cookie
+        self.sessions = {}
+        self.login_attempts = {}
+        self.auth_lock = threading.Lock()
+
+
+class APIError(Exception):
+    def __init__(self, status, message):
+        self.status = status
+        self.message = message
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "appmagnifique"
+
+    def setup(self):
+        super().setup()
+        self.connection.settimeout(15)
+
+    def log_message(self, format, *args):
+        # Request URLs may contain customer filters; keep access logs minimal.
+        logging.info("%s %s", self.command, args[1] if len(args) > 1 else "")
+
+    def reply(self, status, value, cookie=None, content_type="application/json"):
+        body = json.dumps(value, allow_nan=False).encode() if content_type == "application/json" else value
+        self.send_response(status)
+        self.send_header("Content-Type", content_type + "; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+        if cookie:
+            self.send_header("Set-Cookie", cookie)
+        self.end_headers()
+        self.wfile.write(body)
+        self.wfile.flush()
+        if self.close_connection:
+            # Gracefully deliver early rejections even if the request body is unread.
+            self.connection.shutdown(socket.SHUT_WR)
+            if not getattr(self, "_body_read", False) and self.command != "GET":
+                deadline = time.monotonic() + 1
+                try:
+                    while time.monotonic() < deadline:
+                        self.connection.settimeout(max(0.01, deadline - time.monotonic()))
+                        if not self.rfile.read1(65536):
+                            break
+                except (TimeoutError, ConnectionError):
+                    pass
+
+    def body(self):
+        if self.headers.get("Transfer-Encoding"):
+            raise APIError(400, "Transfer-Encoding is not supported.")
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            raise APIError(400, "Invalid Content-Length.")
+        if size <= 0:
+            raise APIError(400, "A JSON body is required.")
+        if size > MAX_BODY:
+            raise APIError(413, "Body exceeds 256 KiB.")
+        if self.headers.get_content_type() != "application/json":
+            raise APIError(415, "Use Content-Type: application/json.")
+        raw = self.rfile.read(size)
+        self._body_read = True
+        if len(raw) != size:
+            raise APIError(400, "Incomplete request body.")
+        try:
+            value = json.loads(raw, parse_constant=finite_number, parse_float=finite_number)
+            json.dumps(value, ensure_ascii=False).encode("utf-8")
+        except (ValueError, UnicodeError, RecursionError):
+            raise APIError(400, "Invalid JSON.")
+        if not isinstance(value, dict):
+            raise APIError(400, "The JSON body must be an object.")
+        return value
+
+    def session(self, mutate=False):
+        cookie = SimpleCookie()
+        try:
+            cookie.load(self.headers.get("Cookie", ""))
+        except Exception:
+            raise APIError(401, "Sign in to continue.")
+        token = cookie.get("appmagnifique_session")
+        token = token.value if token else ""
+        with self.server.auth_lock:
+            session = self.server.sessions.get(token)
+            if not session or session["expires"] <= time.time():
+                self.server.sessions.pop(token, None)
+                raise APIError(401, "Sign in to continue.")
+        if mutate and not hmac.compare_digest(self.headers.get("X-CSRF-Token", ""), session["csrf"]):
+            raise APIError(403, "Invalid CSRF token.")
+        return token, session
+
+    def cookie(self, token, max_age=SESSION_TTL):
+        secure = "; Secure" if self.server.secure_cookie else ""
+        return f"appmagnifique_session={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={max_age}{secure}"
+
+    def login(self):
+        origin = self.headers.get("Origin")
+        if origin and urlsplit(origin).netloc != self.headers.get("Host"):
+            raise APIError(403, "Cross-origin login is not allowed.")
+        data = self.body()
+        password = data.get("password")
+        if not isinstance(password, str):
+            raise APIError(400, "Password is required.")
+        current = time.time()
+        ip = self.client_address[0]
+        with self.server.auth_lock:
+            self.server.login_attempts = {
+                key: value for key, value in self.server.login_attempts.items() if value[1] > current
+            }
+            attempts, until = self.server.login_attempts.get(ip, (0, current + 60))
+            if attempts >= 10:
+                raise APIError(429, "Too many login attempts. Try again in a minute.")
+            if not hmac.compare_digest(secret_hash(password), self.server.password_hash):
+                self.server.login_attempts[ip] = (attempts + 1, until)
+                raise APIError(401, "Incorrect password.")
+            self.server.login_attempts.pop(ip, None)
+            self.server.sessions = {
+                key: value for key, value in self.server.sessions.items() if value["expires"] > current
+            }
+            token = secrets.token_urlsafe(32)
+            csrf = secrets.token_urlsafe(32)
+            self.server.sessions[token] = {"csrf": csrf, "expires": current + SESSION_TTL}
+        self.reply(200, {"csrf": csrf}, self.cookie(token))
+
+    def do_GET(self):
+        self.dispatch()
+
+    def do_POST(self):
+        self.dispatch()
+
+    def do_PATCH(self):
+        self.dispatch()
+
+    def do_DELETE(self):
+        self.dispatch()
+
+    def dispatch(self):
+        try:
+            self.route()
+        except APIError as error:
+            self.reply(error.status, {"error": error.message})
+        except (TimeoutError, ConnectionError):
+            self.close_connection = True
+        except Exception:
+            logging.exception("Request failed")
+            self.reply(500, {"error": "Internal server error."})
+
+    def route(self):
+        parsed = urlsplit(self.path)
+        path = parsed.path
+        method = self.command
+        if method == "GET" and path == "/health":
+            with self.server.store.connect() as db:
+                db.execute("SELECT 1").fetchone()
+            return self.reply(200, {"status": "ok"})
+        if method == "GET" and path in ("/", "/app.js", "/style.css"):
+            file, content_type = {
+                "/": ("index.html", "text/html"),
+                "/app.js": ("app.js", "text/javascript"),
+                "/style.css": ("style.css", "text/css"),
+            }[path]
+            return self.reply(200, (STATIC / file).read_bytes(), content_type=content_type)
+        if method == "POST" and path == "/api/login":
+            return self.login()
+        ingest = re.fullmatch(r"/v1/projects/([a-f0-9]{32})/telemetry", path)
+        if method == "POST" and ingest:
+            return self.ingest(ingest[1])
+        if not path.startswith("/api/"):
+            raise APIError(404, "Not found.")
+        token, session = self.session(mutate=method != "GET")
+        if method == "GET" and path == "/api/session":
+            return self.reply(200, {"csrf": session["csrf"]})
+        if method == "POST" and path == "/api/logout":
+            with self.server.auth_lock:
+                self.server.sessions.pop(token, None)
+            return self.reply(200, {"ok": True}, self.cookie("", 0))
+        if path == "/api/projects":
+            if method == "GET":
+                return self.projects()
+            if method == "POST":
+                return self.create_project()
+        project = re.fullmatch(r"/api/projects/([a-f0-9]{32})(/secret)?", path)
+        if project:
+            return self.update_project(project[1], bool(project[2]))
+        if method == "GET" and path == "/api/telemetry":
+            return self.telemetry(parse_qs(parsed.query))
+        raise APIError(404, "Not found.")
+
+    def projects(self):
+        with self.server.store.connect() as db:
+            rows = db.execute("""
+                SELECT p.id, p.name, p.enabled, p.created_at,
+                    COUNT(t.id) AS event_count, MAX(t.received_at) AS last_received_at,
+                    SUM(CASE WHEN t.received_at >= ? THEN 1 ELSE 0 END) AS events_today
+                FROM projects p LEFT JOIN telemetry t ON t.project_id = p.id
+                GROUP BY p.id ORDER BY p.created_at DESC, p.id
+            """, (datetime.now(timezone.utc).date().isoformat(),)).fetchall()
+        self.reply(200, {"projects": [dict(row) for row in rows]})
+
+    def get_secret(self, data):
+        value = data.get("secret")
+        if value is None:
+            return secrets.token_urlsafe(32)
+        if not isinstance(value, str) or not 16 <= len(value) <= 256 or not value.isascii() or any(c.isspace() for c in value):
+            raise APIError(400, "Secret must be 16–256 ASCII characters without whitespace.")
+        return value
+
+    def get_name(self, data):
+        name = data.get("name")
+        if not isinstance(name, str) or not 1 <= len(name.strip()) <= 100:
+            raise APIError(400, "Project name must contain 1–100 characters.")
+        return name.strip()
+
+    def create_project(self):
+        data = self.body()
+        name, secret = self.get_name(data), self.get_secret(data)
+        project_id = secrets.token_hex(16)
+        with self.server.store.connect() as db:
+            db.execute("INSERT INTO projects VALUES (?, ?, ?, 1, ?)",
+                       (project_id, name, secret_hash(secret), now()))
+        self.reply(201, {"id": project_id, "name": name, "secret": secret})
+
+    def update_project(self, project_id, rotate):
+        if rotate and self.command != "POST":
+            raise APIError(405, "Use POST to rotate a secret.")
+        if not rotate and self.command not in ("PATCH", "DELETE"):
+            raise APIError(405, "Use PATCH or DELETE.")
+        with self.server.store.connect() as db:
+            if not db.execute("SELECT 1 FROM projects WHERE id = ?", (project_id,)).fetchone():
+                raise APIError(404, "Project not found.")
+            if rotate:
+                secret = self.get_secret(self.body())
+                db.execute("UPDATE projects SET secret_hash = ? WHERE id = ?", (secret_hash(secret), project_id))
+                result = {"secret": secret}
+            elif self.command == "DELETE":
+                db.execute("DELETE FROM projects WHERE id = ?", (project_id,))
+                result = {"ok": True}
+            else:
+                data = self.body()
+                if not data or set(data) - {"name", "enabled"}:
+                    raise APIError(400, "Provide name and/or enabled.")
+                if "name" in data:
+                    db.execute("UPDATE projects SET name = ? WHERE id = ?", (self.get_name(data), project_id))
+                if "enabled" in data:
+                    if not isinstance(data["enabled"], bool):
+                        raise APIError(400, "Enabled must be a boolean.")
+                    db.execute("UPDATE projects SET enabled = ? WHERE id = ?", (data["enabled"], project_id))
+                result = {"ok": True}
+        self.reply(200, result)
+
+    def ingest(self, project_id):
+        authorization = self.headers.get("Authorization", "")
+        supplied = authorization[7:] if authorization.startswith("Bearer ") else ""
+        with self.server.store.connect() as db:
+            # Hold a write transaction so disabling/deleting/rotating cannot race an insert.
+            db.execute("BEGIN IMMEDIATE")
+            project = db.execute("SELECT secret_hash, enabled FROM projects WHERE id = ?", (project_id,)).fetchone()
+            expected = project["secret_hash"] if project else "0" * 64
+            valid = hmac.compare_digest(secret_hash(supplied), expected)
+            if not project or not valid or not project["enabled"]:
+                raise APIError(401, "Unknown, disabled, or unauthorized project.")
+            data = self.body()
+            event_type = data.get("type", "event")
+            payload = data.get("payload")
+            if not isinstance(event_type, str) or not 1 <= len(event_type.strip()) <= 100:
+                raise APIError(400, "Type must contain 1–100 characters.")
+            if not isinstance(payload, dict):
+                raise APIError(400, "Payload must be a JSON object.")
+            received = now()
+            occurred = data.get("timestamp", received)
+            try:
+                timestamp = datetime.fromisoformat(occurred)
+                if timestamp.utcoffset() is None:
+                    raise ValueError()
+                occurred = timestamp.astimezone(timezone.utc).isoformat()
+            except (TypeError, ValueError, OverflowError):
+                raise APIError(400, "Timestamp must be ISO 8601 with a timezone.")
+            cursor = db.execute("""
+                INSERT INTO telemetry (project_id, type, payload, occurred_at, received_at)
+                VALUES (?, ?, ?, ?, ?)
+            """, (project_id, event_type.strip(), json.dumps(payload, allow_nan=False), occurred, received))
+            event_id = cursor.lastrowid
+        self.reply(201, {"id": event_id, "received_at": received})
+
+    def telemetry(self, query):
+        clauses, params = [], []
+        for key, column in (("project_id", "t.project_id"), ("type", "t.type")):
+            value = query.get(key, [""])[0]
+            if value:
+                clauses.append(f"{column} = ?")
+                params.append(value)
+        try:
+            limit = int(query.get("limit", ["50"])[0])
+            before = int(query.get("before", ["0"])[0])
+            if not 1 <= limit <= 100 or before < 0:
+                raise ValueError()
+        except ValueError:
+            raise APIError(400, "Limit must be 1–100; before must be a nonnegative event ID.")
+        if before:
+            clauses.append("t.id < ?")
+            params.append(before)
+        where = "WHERE " + " AND ".join(clauses) if clauses else ""
+        with self.server.store.connect() as db:
+            rows = db.execute(f"""
+                SELECT t.*, p.name AS project_name FROM telemetry t
+                JOIN projects p ON p.id = t.project_id
+                {where} ORDER BY t.id DESC LIMIT ?
+            """, [*params, limit + 1]).fetchall()
+        events = []
+        for row in rows[:limit]:
+            event = dict(row)
+            event["payload"] = json.loads(event["payload"])
+            events.append(event)
+        self.reply(200, {"events": events, "next_before": events[-1]["id"] if len(rows) > limit else None})
+
+
+def main():
+    password = os.environ.get("APPMAGNIFIQUE_ADMIN_PASSWORD", "")
+    if len(password) < 16:
+        raise SystemExit("Set APPMAGNIFIQUE_ADMIN_PASSWORD to at least 16 characters.")
+    host = os.environ.get("APPMAGNIFIQUE_HOST", "127.0.0.1")
+    port = int(os.environ.get("APPMAGNIFIQUE_PORT", "8080"))
+    path = os.environ.get("APPMAGNIFIQUE_DB", "data/appmagnifique.sqlite3")
+    secure = os.environ.get("APPMAGNIFIQUE_SECURE_COOKIE", "false").lower() == "true"
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    server = Server((host, port), Store(path), password, secure)
+    logging.info("Listening on %s:%s", *server.server_address)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

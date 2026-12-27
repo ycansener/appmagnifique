@@ -1,0 +1,190 @@
+"use strict";
+let csrf = "";
+let nextBefore = null;
+let activeFilters = new URLSearchParams();
+const $ = (id) => document.getElementById(id);
+
+function message(text = "") {
+  $("message").textContent = text;
+  $("message").hidden = !text;
+}
+
+function showLogin() {
+  csrf = "";
+  $("portal").hidden = true;
+  $("logout").hidden = true;
+  $("login").hidden = false;
+  clearSecret();
+  $("projects").replaceChildren();
+  $("events").replaceChildren();
+}
+
+async function api(path, method = "GET", body) {
+  const headers = { "X-CSRF-Token": csrf };
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  const response = await fetch(path, {
+    method, headers, credentials: "same-origin",
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = await response.json();
+  if (!response.ok) {
+    if (response.status === 401 && path !== "/api/login") showLogin();
+    throw new Error(data.error || "Request failed.");
+  }
+  return data;
+}
+
+function element(tag, text, className) {
+  const node = document.createElement(tag);
+  node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+
+function action(label, callback, className) {
+  const button = element("button", label, className);
+  button.type = "button";
+  button.addEventListener("click", () => run(callback, button));
+  return button;
+}
+
+async function run(callback, button) {
+  if (button) button.disabled = true;
+  message();
+  try { await callback(); } catch (error) { message(error.message); }
+  finally { if (button) button.disabled = false; }
+}
+
+function clearSecret() {
+  $("credential").hidden = true;
+  $("new-secret").value = "";
+  $("new-endpoint").value = "";
+}
+
+function revealSecret(projectId, secret) {
+  $("new-secret").value = secret;
+  $("new-endpoint").value = `${location.origin}/v1/projects/${projectId}/telemetry`;
+  $("credential").hidden = false;
+  $("credential").scrollIntoView({ behavior: "smooth", block: "center" });
+}
+
+async function loadProjects() {
+  const { projects } = await api("/api/projects");
+  $("total").textContent = projects.reduce((sum, p) => sum + p.event_count, 0).toLocaleString();
+  $("today").textContent = projects.reduce((sum, p) => sum + p.events_today, 0).toLocaleString();
+  $("active").textContent = projects.filter((p) => p.enabled).length;
+  const selected = $("project-filter").value;
+  $("project-filter").replaceChildren(new Option("All projects", ""));
+  $("projects").replaceChildren();
+  for (const project of projects) {
+    $("project-filter").add(new Option(project.name, project.id));
+    const row = element("article", "", "project");
+    const info = element("div", "");
+    const title = element("strong", project.name);
+    title.append(element("span", project.enabled ? "Active" : "Paused", `badge${project.enabled ? "" : " off"}`));
+    info.append(title, element("p", `${project.event_count.toLocaleString()} events · ${project.last_received_at ? "Last received " + new Date(project.last_received_at).toLocaleString() : "Waiting for first event"}`));
+    const id = element("p", "Project ID: ");
+    id.append(element("code", project.id));
+    info.append(id);
+    const actions = element("div", "", "actions");
+    actions.append(
+      action("Rename", async () => {
+        const name = prompt("Project name", project.name);
+        if (name === null) return;
+        await api(`/api/projects/${project.id}`, "PATCH", { name });
+        await refresh();
+      }),
+      action(project.enabled ? "Pause" : "Enable", async () => {
+        await api(`/api/projects/${project.id}`, "PATCH", { enabled: !project.enabled });
+        await refresh();
+      }),
+      action("Rotate secret", async () => {
+        if (!confirm(`Replace the secret for ${project.name}? The old secret will stop working immediately.`)) return;
+        const { secret } = await api(`/api/projects/${project.id}/secret`, "POST", {});
+        revealSecret(project.id, secret);
+      }),
+      action("Delete", async () => {
+        if (!confirm(`Permanently delete ${project.name} and ALL of its telemetry? This cannot be undone.`)) return;
+        await api(`/api/projects/${project.id}`, "DELETE");
+        clearSecret();
+        await refresh();
+      }, "danger"),
+    );
+    row.append(info, actions);
+    $("projects").append(row);
+  }
+  if (!projects.length) $("projects").append(element("p", "No projects yet. Create one above to start ingesting.", "empty"));
+  $("project-filter").value = projects.some((p) => p.id === selected) ? selected : "";
+}
+
+async function loadEvents(older = false) {
+  const query = new URLSearchParams(activeFilters);
+  if (older && nextBefore) query.set("before", nextBefore);
+  const { events, next_before } = await api(`/api/telemetry?${query}`);
+  if (!older) $("events").replaceChildren();
+  for (const event of events) {
+    const details = element("details", "");
+    const summary = element("summary", "");
+    const time = element("time", new Date(event.received_at).toLocaleString());
+    time.dateTime = event.received_at;
+    summary.append(element("strong", event.type), element("span", event.project_name), time);
+    details.append(summary, element("p", `Event #${event.id} · Occurred ${event.occurred_at}`), element("pre", JSON.stringify(event.payload, null, 2)));
+    $("events").append(details);
+  }
+  if (!older && !events.length) $("events").append(element("p", "No telemetry matches these filters.", "empty"));
+  nextBefore = next_before;
+  $("more").hidden = !nextBefore;
+}
+
+async function refresh() {
+  await loadProjects();
+  activeFilters = new URLSearchParams();
+  if ($("project-filter").value) activeFilters.set("project_id", $("project-filter").value);
+  if ($("type-filter").value.trim()) activeFilters.set("type", $("type-filter").value.trim());
+  await loadEvents();
+}
+
+async function showPortal() {
+  $("login").hidden = true;
+  $("portal").hidden = false;
+  $("logout").hidden = false;
+  await refresh();
+}
+
+$("login-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  run(async () => {
+    const result = await api("/api/login", "POST", { password: new FormData(event.target).get("password") });
+    csrf = result.csrf;
+    event.target.reset();
+    await showPortal();
+  }, event.submitter);
+});
+$("project-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  run(async () => {
+    const form = new FormData(event.target);
+    const data = { name: form.get("name") };
+    if (form.get("secret")) data.secret = form.get("secret");
+    const project = await api("/api/projects", "POST", data);
+    event.target.reset();
+    await refresh();
+    revealSecret(project.id, project.secret);
+  }, event.submitter);
+});
+$("filter-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  run(refresh, event.submitter);
+});
+$("refresh").addEventListener("click", () => run(refresh, $("refresh")));
+$("more").addEventListener("click", () => run(() => loadEvents(true), $("more")));
+$("dismiss-secret").addEventListener("click", clearSecret);
+$("logout").addEventListener("click", () => run(async () => {
+  await api("/api/logout", "POST");
+  showLogin();
+}, $("logout")));
+run(async () => {
+  try { csrf = (await api("/api/session")).csrf; }
+  catch { showLogin(); return; }
+  await showPortal();
+});
