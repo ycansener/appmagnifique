@@ -48,3 +48,9 @@ def load_projects(raw):
 
 def listen_port():
     return int(os.environ.get("APPMAGNIFIQUE_PORT") or os.environ.get("PORT") or "8080")
+
+
+def load_project_configuration(mode, raw):
+    if mode not in {"environment", "web"}:
+        raise ValueError("APPMAGNIFIQUE_PROJECT_MANAGEMENT must be 'environment' or 'web'.")
+    return None if mode == "web" else load_projects(raw)

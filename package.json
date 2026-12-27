@@ -2,8 +2,9 @@
   "name": "appmagnifique-browser-tests",
   "private": true,
   "scripts": {
-    "test:browser": "node tests/browser.cjs",
-    "check:js": "node --check appmagnifique/static/app.js && node --check appmagnifique/static/dashboards.js && node --check appmagnifique/static/charts.js"
+    "test:browser": "node tests/browser.cjs && node tests/browser_projects.cjs",
+    "test:browser:projects": "node tests/browser_projects.cjs",
+    "check:js": "node --check appmagnifique/static/app.js && node --check appmagnifique/static/dashboards.js && node --check appmagnifique/static/charts.js && node --check tests/browser_projects.cjs"
   },
   "devDependencies": {
     "playwright": "1.66.1"

@@ -1,3 +1,4 @@
+import hashlib
 import http.client
 import json
 import ipaddress
@@ -17,8 +18,8 @@ from unittest.mock import patch
 
 from appmagnifique.healthcheck import main as healthcheck
 from appmagnifique import dashboards
-from appmagnifique.config import listen_port, load_projects
-from appmagnifique.server import MAX_BODY, Server, Store
+from appmagnifique.config import listen_port, load_project_configuration, load_projects
+from appmagnifique.server import MAX_BODY, Server, Store, main
 
 
 class ServerTests(unittest.TestCase):
@@ -421,6 +422,56 @@ class ServerTests(unittest.TestCase):
             with self.assertRaises(ValueError) as error:
                 load_projects(invalid)
             self.assertNotIn("secret-value-123456", str(error.exception))
+
+    def test_web_management_bypasses_environment_projects_at_startup(self):
+        self.assertIsNone(load_project_configuration("web", "invalid project JSON"))
+        self.assertEqual(load_project_configuration("environment", "[]"), {})
+        with self.assertRaises(ValueError):
+            load_project_configuration("unsupported", '{"App":"do-not-expose-this-secret"}')
+        with (
+            patch.dict(os.environ, {
+                "APPMAGNIFIQUE_ADMIN_PASSWORD": "test-admin-password-long",
+                "APPMAGNIFIQUE_PROJECT_MANAGEMENT": "web",
+                "APPMAGNIFIQUE_PROJECTS": "invalid project JSON",
+                "APPMAGNIFIQUE_DB": str(self.path),
+            }, clear=True),
+            patch("appmagnifique.server.Server") as factory,
+        ):
+            factory.return_value.server_address = ("127.0.0.1", 8080)
+            factory.return_value.serve_forever.side_effect = KeyboardInterrupt
+            main()
+        self.assertIsNone(factory.call_args.args[6])
+        factory.return_value.server_close.assert_called_once()
+
+    def test_web_generated_secret_hashing_rotation_and_restart(self):
+        self.login()
+        project = self.project(name="Web project")
+        self.assertRegex(project["secret"], r"^[a-f0-9]{64}$")
+        self.assertEqual(self.request("GET", "/api/projects")[1]["management"], "portal")
+        with self.store.connect() as db:
+            digest = db.execute("SELECT secret_hash FROM projects WHERE id = ?",
+                                (project["id"],)).fetchone()[0]
+        self.assertEqual(digest, hashlib.sha256(project["secret"].encode()).hexdigest())
+        self.assertNotEqual(digest, project["secret"])
+        self.assertEqual(self.ingest(project)[0], 201)
+        self.assertEqual(self.ingest(project, secret=digest)[0], 401)
+        status, rotated, headers = self.request("POST", f"/api/projects/{project['id']}/secret", {})
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["Cache-Control"], "no-store")
+        self.assertRegex(rotated["secret"], r"^[a-f0-9]{64}$")
+        self.assertNotEqual(rotated["secret"], project["secret"])
+        self.assertEqual(self.ingest(project)[0], 401)
+        self.assertEqual(self.ingest(project, secret=rotated["secret"])[0], 201)
+        self.server.store = Store(self.path)
+        self.assertEqual(self.ingest(project, secret=rotated["secret"])[0], 201)
+        with self.server.store.connect() as db:
+            saved = db.execute("SELECT secret_hash FROM projects WHERE id = ?",
+                               (project["id"],)).fetchone()[0]
+        self.assertEqual(saved, hashlib.sha256(rotated["secret"].encode()).hexdigest())
+        listed = self.request("GET", "/api/projects")[1]
+        self.assertNotIn(project["secret"], json.dumps(listed))
+        self.assertNotIn(rotated["secret"], json.dumps(listed))
+        self.assertNotIn("secret_hash", json.dumps(listed))
 
     def test_environment_credentials_isolate_projects_and_ignore_body_project(self):
         self.login()

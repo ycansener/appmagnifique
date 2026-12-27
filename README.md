@@ -1,7 +1,7 @@
 # appmagnifique
 
-An open-source, self-hosted telemetry inbox for your services. Configure projects
-and ingestion secrets through environment variables, and inspect incoming events
+An open-source, self-hosted telemetry inbox for your services. Manage projects
+through environment variables or the web portal, and inspect incoming events
 in a project-filtered dashboard. No accounts with third-party providers,
 external databases, or Python packages are required.
 
@@ -26,9 +26,10 @@ python -m appmagnifique
 ```
 
 Open **http://localhost:8080** and sign in with the configured password.
-Projects are loaded from `APPMAGNIFIQUE_PROJECTS` on startup. The portal shows
-their ingestion endpoints but cannot create projects or change their credentials.
-Only secret hashes are persisted; the original secret is never returned by the API.
+By default, projects are loaded from `APPMAGNIFIQUE_PROJECTS` on startup. The portal
+shows their ingestion endpoints but cannot change environment-managed credentials.
+Only secret hashes are persisted. To create projects in the portal instead,
+enable [web-managed projects](#web-managed-projects).
 
 ## Docker
 
@@ -93,7 +94,52 @@ References: [Railway Dockerfiles](https://docs.railway.com/builds/dockerfiles),
 [public networking](https://docs.railway.com/networking/public-networking/specs-and-limits),
 and [volume permissions](https://docs.railway.com/volumes#permissions).
 
+## Web-managed projects
+
+Set **`APPMAGNIFIQUE_PROJECT_MANAGEMENT=web`**, then restart the service. On Windows:
+
+```powershell
+$env:APPMAGNIFIQUE_PROJECT_MANAGEMENT = 'web'
+python -m appmagnifique
+```
+
+For Docker Compose, put the same setting in `.env` and run
+`docker compose up --build -d`. On Railway, set it in the service variables and
+redeploy. The admin password and HTTPS configuration remain required as before.
+
+In this mode, **`APPMAGNIFIQUE_PROJECTS` is completely ignored**; project names
+and credentials are managed in SQLite rather than synchronized from the environment.
+
+1. Sign in and enter a **Project name** under **Projects**, then choose **Create project**.
+2. Copy the generated secret and HTTPS ingestion endpoint. The secret is a
+   64-character hexadecimal SHA-256 value derived from 256 cryptographically random
+   bits, separate from the project's ID. It is displayed only after creation or regeneration.
+3. Use **Rotate secret** to generate a replacement. The previous secret stops working
+   immediately; update your SDK/application's configured credential.
+
+The database stores **`SHA256(secret)`**, never the plaintext secret. Incoming
+bearer credentials are hashed using the same SHA-256 operation and compared
+in constant time. Secrets are not returned by project-list endpoints. Credential
+responses are marked `Cache-Control: no-store`; dismissing them, signing out, or
+reloading clears the displayed plaintext. Save your secret in a secret manager:
+it cannot be recovered from the stored hash.
+
+Project creation, rename, pause/enable, deletion, and rotation use the existing
+admin session and CSRF protection. Ingestion still requires HTTPS and a matching
+project-specific secret; a stored hash cannot be used directly as the bearer secret.
+Projects, hashes, and telemetry survive restarts on persistent storage.
+
+The default is **`APPMAGNIFIQUE_PROJECT_MANAGEMENT=environment`**. Switching to
+`web` preserves existing project IDs, hashes, enabled state, and telemetry without
+an environment sync. Previously removed projects whose hashes were cleared need
+new secrets before ingestion can resume. Switching back to `environment` reapplies
+the authoritative environment list: omitted projects are disabled and their
+credentials cleared, while their telemetry is retained. Modes do not synchronize
+automatically; changing the mode requires a restart.
+
 ## Environment-managed projects
+
+This is the default mode, selected by `APPMAGNIFIQUE_PROJECT_MANAGEMENT=environment`.
 
 `APPMAGNIFIQUE_PROJECTS` is a JSON **array of key/value objects**. The key is the
 project name and its value is the project's ingestion secret:
@@ -281,13 +327,14 @@ These APIs use the same admin session and CSRF protection as project management.
 
 ## Configuration and data ownership
 
-All instance configuration is supplied through environment variables, not
-hard-coded application records:
+Instance configuration is supplied through environment variables. Projects can
+optionally be managed through the portal:
 
 | Variable | Default |
 | --- | --- |
 | `APPMAGNIFIQUE_ADMIN_PASSWORD` | Required, at least 16 characters |
-| `APPMAGNIFIQUE_PROJECTS` | `[]`; authoritative project name/secret pairs |
+| `APPMAGNIFIQUE_PROJECT_MANAGEMENT` | `environment`; set `web` for portal-managed projects |
+| `APPMAGNIFIQUE_PROJECTS` | `[]`; authoritative name/secret pairs in environment mode, ignored in web mode |
 | `APPMAGNIFIQUE_HOST` | `127.0.0.1` (Docker/Railway: `0.0.0.0`) |
 | `APPMAGNIFIQUE_PORT` | Overrides `PORT`, then defaults to `8080` |
 | `PORT` | Railway-injected HTTP listening port |
@@ -408,8 +455,10 @@ python -m compileall -q appmagnifique tests
 Tests exercise the actual HTTP API against isolated, temporary SQLite databases.
 GitHub Actions runs them on Linux and Windows.
 
-The browser regression in `tests/browser.cjs` verifies all six graph types,
-metric discovery, formulas, editing, sizing, ordering, persistence, and ingestion.
+The browser regressions verify all six graph types, metric discovery, formulas,
+editing, sizing, ordering, persistence, and ingestion. `tests/browser_projects.cjs`
+also checks web-mode startup, name-only project creation, hashing, secret rotation,
+rejected old credentials, and restart persistence.
 With Node.js available:
 
 ```sh

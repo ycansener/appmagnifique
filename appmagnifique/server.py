@@ -21,7 +21,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import dashboards
-from .config import listen_port, load_projects
+from .config import listen_port, load_project_configuration
 
 
 MAX_BODY = 256 * 1024
@@ -428,7 +428,7 @@ class Handler(BaseHTTPRequestHandler):
     def get_secret(self, data):
         value = data.get("secret")
         if value is None:
-            return secrets.token_urlsafe(32)
+            return hashlib.sha256(secrets.token_bytes(32)).hexdigest()
         if not isinstance(value, str) or not 16 <= len(value) <= 256 or not value.isascii() or any(c.isspace() for c in value):
             raise APIError(400, "Secret must be 16–256 ASCII characters without whitespace.")
         return value
@@ -575,7 +575,10 @@ def main():
     secure = os.environ.get("APPMAGNIFIQUE_SECURE_COOKIE", "false").lower() == "true"
     proxies = [value.strip() for value in os.environ.get("APPMAGNIFIQUE_TRUSTED_PROXIES", "").split(",") if value.strip()]
     try:
-        projects = load_projects(os.environ.get("APPMAGNIFIQUE_PROJECTS", "[]"))
+        projects = load_project_configuration(
+            os.environ.get("APPMAGNIFIQUE_PROJECT_MANAGEMENT", "environment"),
+            os.environ.get("APPMAGNIFIQUE_PROJECTS", "[]"),
+        )
     except ValueError as error:
         raise SystemExit(str(error)) from None
     railway_proxy = os.environ.get("APPMAGNIFIQUE_TRUST_RAILWAY_PROXY", "false").lower() == "true"

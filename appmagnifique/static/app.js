@@ -78,7 +78,7 @@ async function loadProjects() {
   $("project-form").hidden = managed;
   $("project-management-note").textContent = managed
     ? "Projects and secrets are managed through APPMAGNIFIQUE_PROJECTS. Update the environment variable and restart to apply changes."
-    : "Only registered, enabled projects can send telemetry.";
+    : "Web-managed projects. Enter a name to generate a secret; only its SHA-256 hash is stored.";
   if (managed) clearSecret();
   projectList = projects;
   $("total").textContent = projects.reduce((sum, p) => sum + p.event_count, 0).toLocaleString();
@@ -189,11 +189,10 @@ $("project-form").addEventListener("submit", (event) => {
   run(async () => {
     const form = new FormData(event.target);
     const data = { name: form.get("name") };
-    if (form.get("secret")) data.secret = form.get("secret");
     const project = await api("/api/projects", "POST", data);
     event.target.reset();
-    await refresh();
     revealSecret(project.id, project.secret);
+    await refresh();
   }, event.submitter);
 });
 $("filter-form").addEventListener("submit", (event) => {

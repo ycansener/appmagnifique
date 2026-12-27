@@ -32,8 +32,8 @@
       </section>
       <section class="panel">
         <div class="heading"><div><h2>Projects</h2><p id="project-management-note">Only registered, enabled projects can send telemetry.</p></div></div>
-        <form id="project-form" class="create-form"><label>Project name<input name="name" maxlength="100" placeholder="e.g. My service" required></label><label>Ingestion secret <span class="muted">(optional)</span><input name="secret" type="password" minlength="16" maxlength="256" autocomplete="new-password" placeholder="Leave blank to generate"></label><button class="primary">Create project</button></form>
-        <section id="credential" class="credential" hidden aria-label="New project credentials"><h3>Save this secret now</h3><p>It is shown only once. Send telemetry to the endpoint below with <code>Authorization: Bearer YOUR_SECRET</code>.</p><label>Secret<input id="new-secret" readonly></label><label>Endpoint<input id="new-endpoint" readonly></label><button id="dismiss-secret">I’ve saved it</button></section>
+        <form id="project-form" class="create-form"><label>Project name<input name="name" maxlength="100" placeholder="e.g. My service" required></label><button class="primary">Create project</button></form>
+        <section id="credential" class="credential" hidden aria-label="New project credentials"><h3>Save this secret now</h3><p>It is shown only once; only its SHA-256 hash is stored. Send telemetry to the endpoint below with <code>Authorization: Bearer YOUR_SECRET</code>. Regenerating a secret invalidates the previous one.</p><label>Secret<input id="new-secret" readonly></label><label>Endpoint<input id="new-endpoint" readonly></label><button id="dismiss-secret">I’ve saved it</button></section>
         <div id="projects" class="projects"></div>
       </section>
       <section class="panel">
