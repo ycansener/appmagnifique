@@ -524,9 +524,9 @@ class Handler(BaseHTTPRequestHandler):
                 raise APIError(401, "Unknown, disabled, or unauthorized project.")
             project_id = project["id"]
             data = self.body()
-            distro_id = data.get("distroId")
+            distro_id = data.get("distro_id")
             if not isinstance(distro_id, str) or not 1 <= len(distro_id.strip()) <= 256:
-                raise APIError(400, "distroId is required and must be a non-empty string of at most 256 characters.")
+                raise APIError(400, "distro_id is required and must be a non-empty string of at most 256 characters.")
             distro_id = distro_id.strip()
             event_type = data.get("event_type", data.get("type"))
             if "type" in data and "event_type" in data and data["type"] != data["event_type"]:
@@ -588,7 +588,6 @@ class Handler(BaseHTTPRequestHandler):
         events = []
         for row in rows[:limit]:
             event = dict(row)
-            event["distroId"] = event.pop("distro_id")
             event["payload"] = json.loads(event["payload"])
             events.append(event)
         self.reply(200, {"events": events, "next_before": events[-1]["id"] if len(rows) > limit else None})

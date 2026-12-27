@@ -101,7 +101,7 @@ async function main() {
     const ingest = await request(endpoint, {
       method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${secret}` },
       body: JSON.stringify({ type: "browser.event", payload: { message: "<script>throw Error('unsafe')</script>", duration: 42, status: "ok" },
-        client_id: "browser-client", client_public_key: "browser-public-key", distroId: "browser-distro", timestamp: "2026-12-27T08:00:00Z" }),
+        client_id: "browser-client", client_public_key: "browser-public-key", distro_id: "browser-distro", timestamp: "2026-12-27T08:00:00Z" }),
     });
     assert.equal(ingest.statusCode, 201);
     await page.getByRole("button", { name: "Refresh", exact: true }).click();
@@ -122,7 +122,7 @@ async function main() {
     assert.equal((await request(endpoint, {
       method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${secret}` },
       body: JSON.stringify({ event_type: "browser.event", payload: { duration: 21, requests: 2, status: "bad" },
-        client_id: "other-client", client_public_key: "other-public-key", distroId: "other-distro", timestamp: "2026-12-27T09:00:00Z" }),
+        client_id: "other-client", client_public_key: "other-public-key", distro_id: "other-distro", timestamp: "2026-12-27T09:00:00Z" }),
     })).statusCode, 201);
     await page.getByLabel("New page name", { exact: true }).fill("Browser dashboard");
     await page.getByRole("button", { name: "Create page", exact: true }).click();
