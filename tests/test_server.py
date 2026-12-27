@@ -96,6 +96,17 @@ class ServerTests(unittest.TestCase):
                                      "APPMAGNIFIQUE_PORT": str(self.server.server_port)}):
             healthcheck()
 
+    def test_branding_assets_are_public_and_have_browser_mime_types(self):
+        for path in ("/favicon.svg", "/logo.svg", "/icon.svg"):
+            status, body, headers = self.request("GET", path)
+            self.assertEqual(status, 200)
+            self.assertEqual(headers["Content-Type"], "image/svg+xml; charset=utf-8")
+            self.assertIn(b"<svg", body)
+        status, body, headers = self.request("GET", "/site.webmanifest")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["Content-Type"], "application/manifest+json; charset=utf-8")
+        self.assertEqual(json.loads(body)["icons"][0]["src"], "/icon.svg")
+
     def test_admin_auth_csrf_logout_and_expiry(self):
         self.assertEqual(self.request("GET", "/api/projects")[0], 401)
         self.assertEqual(self.request("POST", "/api/login", {"password": "bad"})[0], 401)

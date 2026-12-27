@@ -70,6 +70,21 @@ async function main() {
     const errors = [];
     page.on("pageerror", (error) => { errors.push(error.message); console.error("Browser page error:", error.message); });
     await page.goto(base);
+    await page.waitForFunction(() => {
+      const logo = document.querySelector(".brand-logo");
+      return logo.complete && logo.naturalWidth > 0;
+    });
+    assert.equal(await page.getByRole("img", { name: "appmagnifique", exact: true }).count(), 1);
+    assert.equal(await page.locator('link[rel="icon"]').getAttribute("href"), "/favicon.svg");
+    const favicon = await page.request.get(`${base}/favicon.svg`);
+    assert.equal(favicon.status(), 200);
+    assert.ok(favicon.headers()["content-type"].startsWith("image/svg+xml"));
+    await page.setViewportSize({ width: 320, height: 700 });
+    assert.ok(await page.evaluate(() => {
+      const logo = document.querySelector(".brand-logo").getBoundingClientRect();
+      return logo.width > 0 && logo.left >= 0 && logo.right <= window.innerWidth;
+    }));
+    await page.setViewportSize({ width: 1280, height: 720 });
     await page.getByLabel("Admin password").fill(password);
     await page.getByRole("button", { name: "Sign in", exact: true }).click();
     await page.locator("#portal").waitFor({ state: "visible" });

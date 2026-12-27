@@ -3,14 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#086f68">
   <title>appmagnifique · Telemetry</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any">
+  <link rel="manifest" href="/site.webmanifest">
   <link rel="stylesheet" href="/style.css">
   <script src="/charts.js" defer></script>
   <script src="/app.js" defer></script>
   <script src="/dashboards.js" defer></script>
 </head>
 <body>
-  <header><a href="/" class="brand">appmagnifique<span>Telemetry, under your control.</span></a><button id="logout" hidden>Sign out</button></header>
+  <header><a href="/" class="brand"><img class="brand-logo" src="/logo.svg" alt="appmagnifique" width="246" height="48"><span>Telemetry, under your control.</span></a><button id="logout" hidden>Sign out</button></header>
   <main>
     <p id="message" role="status" hidden></p>
     <section id="login" class="login panel">

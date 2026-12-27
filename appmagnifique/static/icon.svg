@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="title">
+  <title id="title">appmagnifique magnifier icon</title>
+  <rect width="128" height="128" rx="28" fill="#086f68"/>
+  <path d="m76 76 26 26" fill="none" stroke="#f4f8f7" stroke-width="14" stroke-linecap="round"/>
+  <circle cx="52" cy="52" r="30" fill="#086f68" stroke="#f4f8f7" stroke-width="9"/>
+  <path d="m34 58 14-14 12 10 12-20" fill="none" stroke="#f2c56b" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

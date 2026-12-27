@@ -1,0 +1,17 @@
+{
+  "name": "appmagnifique",
+  "short_name": "appmagnifique",
+  "description": "Telemetry, under your control.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f4f8f7",
+  "theme_color": "#086f68",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

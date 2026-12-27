@@ -314,13 +314,19 @@ class Handler(BaseHTTPRequestHandler):
             with self.server.store.connect() as db:
                 db.execute("SELECT 1").fetchone()
             return self.reply(200, {"status": "ok"})
-        if method == "GET" and path in ("/", "/app.js", "/dashboards.js", "/charts.js", "/style.css"):
+        if method == "GET" and path in (
+                "/", "/app.js", "/dashboards.js", "/charts.js", "/style.css",
+                "/favicon.svg", "/icon.svg", "/logo.svg", "/site.webmanifest"):
             file, content_type = {
                 "/": ("index.html", "text/html"),
                 "/app.js": ("app.js", "text/javascript"),
                 "/dashboards.js": ("dashboards.js", "text/javascript"),
                 "/charts.js": ("charts.js", "text/javascript"),
                 "/style.css": ("style.css", "text/css"),
+                "/favicon.svg": ("favicon.svg", "image/svg+xml"),
+                "/icon.svg": ("icon.svg", "image/svg+xml"),
+                "/logo.svg": ("logo.svg", "image/svg+xml"),
+                "/site.webmanifest": ("site.webmanifest", "application/manifest+json"),
             }[path]
             return self.reply(200, (STATIC / file).read_bytes(), content_type=content_type)
         if method == "POST" and path == "/api/login":

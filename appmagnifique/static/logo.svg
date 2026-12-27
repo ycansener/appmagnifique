@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="328" height="64" viewBox="0 0 328 64" role="img" aria-labelledby="title">
+  <title id="title">appmagnifique</title>
+  <rect width="64" height="64" rx="14" fill="#086f68"/>
+  <path d="m38 38 13 13" fill="none" stroke="#f4f8f7" stroke-width="7" stroke-linecap="round"/>
+  <circle cx="26" cy="26" r="15" fill="#086f68" stroke="#f4f8f7" stroke-width="4.5"/>
+  <path d="m17 29 7-7 6 5 6-10" fill="none" stroke="#f2c56b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="78" y="43" fill="#172b36" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="32" font-weight="750" letter-spacing="-1.4">appmagnifique</text>
+</svg>
