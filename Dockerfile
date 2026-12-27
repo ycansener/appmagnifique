@@ -3,11 +3,14 @@ LABEL org.opencontainers.image.source="https://github.com/ycansener/appmagnifiqu
       org.opencontainers.image.description="Self-hosted project-scoped telemetry and dashboards"
 WORKDIR /app
 COPY appmagnifique /app/appmagnifique
-RUN useradd --uid 10001 --create-home appmagnifique \
+RUN groupadd --gid 10001 appmagnifique \
+    && useradd --uid 10001 --gid 10001 --create-home appmagnifique \
     && mkdir /data && chown appmagnifique:appmagnifique /data
-USER appmagnifique
+# Startup prepares root-owned mounts, then drops to UID/GID 10001 before opening SQLite.
+USER root
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
+    APPMAGNIFIQUE_CONTAINER=true \
     APPMAGNIFIQUE_HOST=0.0.0.0 \
     APPMAGNIFIQUE_PROJECTS=[] \
     APPMAGNIFIQUE_DB=/data/appmagnifique.sqlite3

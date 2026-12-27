@@ -67,7 +67,7 @@ Railway's injected `PORT`, and includes a port-aware Docker health check.
    | `APPMAGNIFIQUE_ADMIN_PASSWORD` | A unique password of at least 16 characters |
    | `APPMAGNIFIQUE_PROJECTS` | `[{"my-service":"replace-with-a-unique-ingestion-secret"},{"another-service":"replace-with-a-different-ingestion-secret"}]` |
    | `APPMAGNIFIQUE_TRUST_RAILWAY_PROXY` | `true` |
-   | `RAILWAY_RUN_UID` | `0` (Railway volumes are mounted as root) |
+   | `APPMAGNIFIQUE_DB` | `/data/appmagnifique.sqlite3` (the image default; this is a file, not the mount directory) |
 
 4. Set the service's **health-check path to `/health`**, then deploy.
 5. Generate a Railway public domain in **Settings → Networking** and use its
@@ -84,12 +84,25 @@ enable a TCP proxy or expose a direct HTTP backend**. Private-network callers
 can forge proxy headers, so grant private-network access only to trusted services.
 Use your HTTPS public domain for ingestion, including from other Railway apps.
 
-The default image runs as UID 10001 outside Railway. Railway's documented
-`RAILWAY_RUN_UID=0` volume workaround overrides that user for this service.
+The image starts as root to prepare Railway's root-owned mounted directory,
+then drops supplementary groups and switches to UID/GID 10001 **before opening
+SQLite or serving requests**. Only the database directory (including nested
+directories within the volume), database file, and SQLite journal files have
+their ownership adjusted; unrelated files are not changed. No data is deleted.
+Do not override the startup user to a non-root UID unless you have already made
+the database directory and files writable by that UID. `RAILWAY_RUN_UID=0` is
+no longer required, but remains compatible with this startup sequence.
 The database, event-metric catalogue, and dashboards all live under `/data`;
 without a volume they will be lost on redeploy. Configure volume backups and
 monitor disk use. Do not mount the volume during the image build or a pre-deploy
 command: it must be available to the running container.
+
+If deployment reports `unable to open database file`, keep the existing volume
+mounted at `/data`, check that `APPMAGNIFIQUE_DB` is
+`/data/appmagnifique.sqlite3`, and deploy the latest image. Remove any non-root
+`RAILWAY_RUN_UID` override (or set it to `0`) so startup can prepare permissions.
+SQLite needs write access to the parent directory for its WAL/SHM files, not
+just to the database itself. Do not remove the volume to fix a permissions error.
 
 After changing `APPMAGNIFIQUE_PROJECTS`, deploy/restart to load the new snapshot.
 Use Railway's variable/secrets management; never commit production credentials.

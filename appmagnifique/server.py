@@ -22,6 +22,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import dashboards
 from .config import listen_port, load_project_configuration
+from .storage import configure_container_storage
 
 
 MAX_BODY = 256 * 1024
@@ -594,7 +595,19 @@ def main():
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(cert, key)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    server = Server((host, port), Store(path), password, secure, proxies, context, projects, railway_proxy)
+    try:
+        if os.environ.get("APPMAGNIFIQUE_CONTAINER") == "true":
+            configure_container_storage(path)
+        store = Store(path)
+    except (OSError, sqlite3.Error, ValueError) as error:
+        raise SystemExit(
+            f"Cannot initialize SQLite database at '{Path(path).absolute()}': {error}. "
+            "APPMAGNIFIQUE_DB must point to a database file, not a directory. "
+            "Its parent directory must be writable for SQLite and its WAL files. "
+            "For Railway, mount the volume at /data and allow the container to start as root; "
+            "it prepares database ownership and then runs as UID 10001. Do not delete the volume."
+        ) from None
+    server = Server((host, port), store, password, secure, proxies, context, projects, railway_proxy)
     logging.info("Listening on %s://%s:%s", "https" if context else "http", *server.server_address)
     try:
         server.serve_forever()

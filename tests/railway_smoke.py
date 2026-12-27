@@ -2,10 +2,34 @@
 import http.client
 import json
 import os
+import sqlite3
 import sys
+from contextlib import closing
+from pathlib import Path
 from urllib.parse import quote
 
 from appmagnifique.config import listen_port, load_projects
+from appmagnifique.server import Store
+
+
+def prepare_root_volume():
+    assert os.geteuid() == 0
+    path = Path(os.environ["APPMAGNIFIQUE_DB"])
+    Store(path)
+    db = sqlite3.connect(path)
+    db.execute("CREATE TABLE volume_fixture (value TEXT)")
+    db.execute("INSERT INTO volume_fixture VALUES ('retained across deployment')")
+    db.commit()
+    assert Path(str(path) + "-wal").exists()
+    unrelated = path.parent / "unrelated.txt"
+    unrelated.write_text("do not change ownership")
+    unrelated.chmod(0o600)
+    path.parent.chmod(0o700)
+    for suffix in ("", "-wal", "-shm"):
+        Path(str(path) + suffix).chmod(0o600)
+    print("Prepared root-only volume with existing database, WAL, and SHM files.", flush=True)
+    # Keep the committed WAL files to reproduce an unclean shutdown of a root-run image.
+    os._exit(0)
 
 
 def request(method, path, body=None, headers=None):
@@ -20,6 +44,14 @@ def request(method, path, body=None, headers=None):
 
 
 def main():
+    uid = next(line for line in Path("/proc/1/status").read_text().splitlines() if line.startswith("Uid:"))
+    assert uid.split()[1:] == ["10001"] * 4, "The application must serve requests as non-root."
+    if "--root-volume" in sys.argv:
+        path = Path(os.environ["APPMAGNIFIQUE_DB"])
+        assert path.stat().st_uid == 10001
+        assert (path.parent / "unrelated.txt").stat().st_uid == 0
+        with closing(sqlite3.connect(path)) as db:
+            assert db.execute("SELECT value FROM volume_fixture").fetchone()[0] == "retained across deployment"
     projects = load_projects(os.environ["APPMAGNIFIQUE_PROJECTS"])
     first, second = list(projects.items())
     status, session, headers = request("POST", "/api/login", {"password": os.environ["APPMAGNIFIQUE_ADMIN_PASSWORD"]})
@@ -44,4 +76,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if "--prepare-root-volume" in sys.argv:
+        prepare_root_volume()
+    else:
+        main()

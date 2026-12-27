@@ -41,25 +41,32 @@ jobs:
         shell: bash
         run: |
           volume=$(docker volume create)
-          container=$(docker run -d --user 0 \
-            -e PORT=9876 -e RAILWAY_ENVIRONMENT_ID=ci \
-            -e APPMAGNIFIQUE_TRUST_RAILWAY_PROXY=true \
-            -e APPMAGNIFIQUE_ADMIN_PASSWORD=ci-only-admin-password-123456 \
-            -e 'APPMAGNIFIQUE_PROJECTS=[{"App one":"ci-project-one-secret-123456"},{"App two":"ci-project-two-secret-123456"}]' \
-            -v "$volume:/data" appmagnifique:test)
+          container=""
           trap 'docker logs "$container"; docker rm -f "$container"; docker volume rm "$volume"' EXIT
+          docker run --rm --user 0 -i -v "$volume:/data" --entrypoint python \
+            appmagnifique:test - --prepare-root-volume < tests/railway_smoke.py
+          start_container() {
+            docker run -d \
+              -e PORT=9876 -e RAILWAY_ENVIRONMENT_ID=ci \
+              -e APPMAGNIFIQUE_TRUST_RAILWAY_PROXY=true \
+              -e APPMAGNIFIQUE_ADMIN_PASSWORD=ci-only-admin-password-123456 \
+              -e 'APPMAGNIFIQUE_PROJECTS=[{"App one":"ci-project-one-secret-123456"},{"App two":"ci-project-two-secret-123456"}]' \
+              -v "$volume:/data" appmagnifique:test
+          }
+          container=$(start_container)
           for attempt in $(seq 1 20); do
             if docker exec "$container" python -m appmagnifique.healthcheck; then break; fi
             sleep 1
           done
           docker exec "$container" python -m appmagnifique.healthcheck
-          docker exec -i "$container" python - < tests/railway_smoke.py
-          docker restart "$container"
+          docker exec -i "$container" python - --root-volume < tests/railway_smoke.py
+          docker rm -f "$container"
+          container=$(start_container)
           for attempt in $(seq 1 20); do
             if docker exec "$container" python -m appmagnifique.healthcheck; then break; fi
             sleep 1
           done
-          docker exec -i "$container" python - --require-existing < tests/railway_smoke.py
+          docker exec -i "$container" python - --require-existing --root-volume < tests/railway_smoke.py
       - name: Verify container startup
         shell: bash
         run: |
