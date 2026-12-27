@@ -6,6 +6,7 @@ services:
     environment:
       APPMAGNIFIQUE_ADMIN_PASSWORD: ${APPMAGNIFIQUE_ADMIN_PASSWORD:?Set an admin password in .env}
       APPMAGNIFIQUE_SECURE_COOKIE: ${APPMAGNIFIQUE_SECURE_COOKIE:-false}
+      APPMAGNIFIQUE_TRUSTED_PROXIES: ${APPMAGNIFIQUE_TRUSTED_PROXIES:-}
     volumes:
       - telemetry-data:/data
     restart: unless-stopped

@@ -63,7 +63,9 @@ function clearSecret() {
 
 function revealSecret(projectId, secret) {
   $("new-secret").value = secret;
-  $("new-endpoint").value = `${location.origin}/v1/projects/${projectId}/telemetry`;
+  const endpoint = new URL(`/v1/projects/${projectId}/telemetry`, location.origin);
+  endpoint.protocol = "https:";
+  $("new-endpoint").value = endpoint.href;
   $("credential").hidden = false;
   $("credential").scrollIntoView({ behavior: "smooth", block: "center" });
 }
@@ -128,7 +130,12 @@ async function loadEvents(older = false) {
     const time = element("time", new Date(event.received_at).toLocaleString());
     time.dateTime = event.received_at;
     summary.append(element("strong", event.type), element("span", event.project_name), time);
-    details.append(summary, element("p", `Event #${event.id} · Occurred ${event.occurred_at}`), element("pre", JSON.stringify(event.payload, null, 2)));
+    details.append(summary, element("p", `Event #${event.id} · Occurred ${event.occurred_at}`));
+    if (event.client_id !== null) details.append(element("p", `Client: ${event.client_id}`));
+    if (event.client_public_key !== null) {
+      details.append(element("p", "Client public key"), element("pre", event.client_public_key));
+    }
+    details.append(element("pre", JSON.stringify(event.payload, null, 2)));
     $("events").append(details);
   }
   if (!older && !events.length) $("events").append(element("p", "No telemetry matches these filters.", "empty"));

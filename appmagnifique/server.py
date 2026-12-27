@@ -1,5 +1,6 @@
 import hashlib
 import hmac
+import ipaddress
 import json
 import logging
 import math
@@ -8,6 +9,8 @@ import re
 import secrets
 import socket
 import sqlite3
+import ssl
+import sys
 import threading
 import time
 from contextlib import contextmanager
@@ -65,6 +68,10 @@ class Store:
                 CREATE INDEX IF NOT EXISTS telemetry_received_at
                     ON telemetry(received_at);
             """)
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(telemetry)")}
+            for column in ("client_id", "client_public_key"):
+                if column not in columns:
+                    db.execute(f"ALTER TABLE telemetry ADD COLUMN {column} TEXT")
 
     @contextmanager
     def connect(self):
@@ -81,14 +88,34 @@ class Store:
 class Server(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, address, store, password, secure_cookie=False):
+    def __init__(self, address, store, password, secure_cookie=False, trusted_proxies=(), tls_context=None):
+        self.trusted_proxies = {ipaddress.ip_address(value) for value in trusted_proxies}
+        self.tls_context = tls_context
         super().__init__(address, Handler)
         self.store = store
         self.password_hash = secret_hash(password)
-        self.secure_cookie = secure_cookie
+        self.secure_cookie = secure_cookie or tls_context is not None
         self.sessions = {}
         self.login_attempts = {}
         self.auth_lock = threading.Lock()
+
+    def get_request(self):
+        connection, address = super().get_request()
+        if self.tls_context:
+            try:
+                connection = self.tls_context.wrap_socket(
+                    connection, server_side=True, do_handshake_on_connect=False
+                )
+            except Exception:
+                connection.close()
+                raise
+        return connection, address
+
+    def handle_error(self, request, client_address):
+        if isinstance(sys.exc_info()[1], (ssl.SSLError, ConnectionError, TimeoutError)):
+            logging.debug("Client disconnected or TLS handshake failed.")
+            return
+        super().handle_error(request, client_address)
 
 
 class APIError(Exception):
@@ -101,8 +128,20 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "appmagnifique"
 
     def setup(self):
+        self.request.settimeout(15)
+        if isinstance(self.request, ssl.SSLSocket):
+            self.request.do_handshake()
         super().setup()
-        self.connection.settimeout(15)
+
+    def is_https(self):
+        if isinstance(self.connection, ssl.SSLSocket) and self.connection.version():
+            return True
+        protocols = self.headers.get_all("X-Forwarded-Proto", [])
+        return (
+            ipaddress.ip_address(self.client_address[0]) in self.server.trusted_proxies
+            and len(protocols) == 1
+            and protocols[0].strip().lower() == "https"
+        )
 
     def log_message(self, format, *args):
         # Request URLs may contain customer filters; keep access logs minimal.
@@ -118,6 +157,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+        if self.is_https():
+            self.send_header("Strict-Transport-Security", "max-age=31536000")
         if cookie:
             self.send_header("Set-Cookie", cookie)
         self.end_headers()
@@ -339,6 +380,8 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(200, result)
 
     def ingest(self, project_id):
+        if not self.is_https():
+            raise APIError(403, "HTTPS is required for telemetry ingestion. Do not retry over HTTP.")
         authorization = self.headers.get("Authorization", "")
         supplied = authorization[7:] if authorization.startswith("Bearer ") else ""
         with self.server.store.connect() as db:
@@ -350,14 +393,20 @@ class Handler(BaseHTTPRequestHandler):
             if not project or not valid or not project["enabled"]:
                 raise APIError(401, "Unknown, disabled, or unauthorized project.")
             data = self.body()
-            event_type = data.get("type", "event")
+            event_type = data.get("type")
             payload = data.get("payload")
             if not isinstance(event_type, str) or not 1 <= len(event_type.strip()) <= 100:
                 raise APIError(400, "Type must contain 1–100 characters.")
             if not isinstance(payload, dict):
                 raise APIError(400, "Payload must be a JSON object.")
+            metadata = {}
+            for field, limit in (("client_id", 256), ("client_public_key", 16384)):
+                value = data.get(field)
+                if not isinstance(value, str) or not 1 <= len(value.strip()) <= limit:
+                    raise APIError(400, f"{field} must contain 1-{limit} characters.")
+                metadata[field] = value.strip()
             received = now()
-            occurred = data.get("timestamp", received)
+            occurred = data.get("timestamp")
             try:
                 timestamp = datetime.fromisoformat(occurred)
                 if timestamp.utcoffset() is None:
@@ -366,9 +415,11 @@ class Handler(BaseHTTPRequestHandler):
             except (TypeError, ValueError, OverflowError):
                 raise APIError(400, "Timestamp must be ISO 8601 with a timezone.")
             cursor = db.execute("""
-                INSERT INTO telemetry (project_id, type, payload, occurred_at, received_at)
-                VALUES (?, ?, ?, ?, ?)
-            """, (project_id, event_type.strip(), json.dumps(payload, allow_nan=False), occurred, received))
+                INSERT INTO telemetry
+                    (project_id, type, payload, occurred_at, received_at, client_id, client_public_key)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            """, (project_id, event_type.strip(), json.dumps(payload, allow_nan=False), occurred, received,
+                  metadata["client_id"], metadata["client_public_key"]))
             event_id = cursor.lastrowid
         self.reply(201, {"id": event_id, "received_at": received})
 
@@ -412,9 +463,19 @@ def main():
     port = int(os.environ.get("APPMAGNIFIQUE_PORT", "8080"))
     path = os.environ.get("APPMAGNIFIQUE_DB", "data/appmagnifique.sqlite3")
     secure = os.environ.get("APPMAGNIFIQUE_SECURE_COOKIE", "false").lower() == "true"
+    proxies = [value.strip() for value in os.environ.get("APPMAGNIFIQUE_TRUSTED_PROXIES", "").split(",") if value.strip()]
+    cert = os.environ.get("APPMAGNIFIQUE_TLS_CERT", "")
+    key = os.environ.get("APPMAGNIFIQUE_TLS_KEY", "")
+    context = None
+    if bool(cert) != bool(key):
+        raise SystemExit("Set both APPMAGNIFIQUE_TLS_CERT and APPMAGNIFIQUE_TLS_KEY.")
+    if cert:
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.load_cert_chain(cert, key)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    server = Server((host, port), Store(path), password, secure)
-    logging.info("Listening on %s:%s", *server.server_address)
+    server = Server((host, port), Store(path), password, secure, proxies, context)
+    logging.info("Listening on %s://%s:%s", "https" if context else "http", *server.server_address)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

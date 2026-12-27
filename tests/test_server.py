@@ -1,11 +1,20 @@
 import http.client
 import json
+import ipaddress
+import os
+import shutil
+import sqlite3
+import ssl
+import subprocess
 import tempfile
 import threading
 import time
 import unittest
+from contextlib import closing
 from pathlib import Path
+from unittest.mock import patch
 
+from appmagnifique.healthcheck import main as healthcheck
 from appmagnifique.server import MAX_BODY, Server, Store
 
 
@@ -14,11 +23,13 @@ class ServerTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.path = Path(self.temp.name) / "telemetry.sqlite3"
         self.store = Store(self.path)
-        self.server = Server(("127.0.0.1", 0), self.store, "test-admin-password-long")
+        self.server = Server(("127.0.0.1", 0), self.store, "test-admin-password-long",
+                             trusted_proxies=("127.0.0.1",))
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
         self.cookie = ""
         self.csrf = ""
+        self.tls_client_context = None
 
     def tearDown(self):
         self.server.shutdown()
@@ -27,8 +38,12 @@ class ServerTests(unittest.TestCase):
         self.temp.cleanup()
 
     def request(self, method, path, body=None, headers=None, raw=None):
-        connection = http.client.HTTPConnection(*self.server.server_address, timeout=5)
-        all_headers = {"Cookie": self.cookie, "X-CSRF-Token": self.csrf}
+        if self.tls_client_context:
+            connection = http.client.HTTPSConnection(*self.server.server_address, timeout=5,
+                                                     context=self.tls_client_context)
+        else:
+            connection = http.client.HTTPConnection(*self.server.server_address, timeout=5)
+        all_headers = {"Cookie": self.cookie, "X-CSRF-Token": self.csrf, "X-Forwarded-Proto": "https"}
         if body is not None:
             raw = json.dumps(body)
             all_headers["Content-Type"] = "application/json"
@@ -58,8 +73,11 @@ class ServerTests(unittest.TestCase):
         return value
 
     def ingest(self, project, body=None, secret=None):
+        event = {"client_id": "client-123", "client_public_key": "test-public-key",
+                 "timestamp": "2026-12-27T09:00:00+01:00"}
+        event.update(body if body is not None else {"type": "request", "payload": {"duration": 42}})
         return self.request("POST", f"/v1/projects/{project['id']}/telemetry",
-                            body if body is not None else {"type": "request", "payload": {"duration": 42}},
+                            event,
                             {"Authorization": "Bearer " + (secret if secret is not None else project["secret"])})
 
     def test_static_portal_and_health(self):
@@ -71,6 +89,9 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
             self.assertIn("script-src 'self'", headers["Content-Security-Policy"])
         self.assertEqual(self.request("GET", "/missing")[0], 404)
+        with patch.dict(os.environ, {"APPMAGNIFIQUE_TLS_CERT": "",
+                                     "APPMAGNIFIQUE_PORT": str(self.server.server_port)}):
+            healthcheck()
 
     def test_admin_auth_csrf_logout_and_expiry(self):
         self.assertEqual(self.request("GET", "/api/projects")[0], 401)
@@ -149,17 +170,19 @@ class ServerTests(unittest.TestCase):
     def test_validation_and_timestamp_normalization(self):
         self.login()
         project = self.project()
-        for body in ({}, {"payload": []}, {"payload": {}, "type": ""},
+        for body in ({"payload": []}, {"payload": {}, "type": ""},
                      {"payload": {}, "timestamp": "invalid"}, {"payload": {}, "timestamp": None},
                      {"payload": {}, "timestamp": "2026-12-27T08:00:00"}):
-            self.assertEqual(self.ingest(project, body)[0], 400)
-        status, _, _ = self.ingest(project, {"payload": {"nested": [1, True, None]},
+            self.assertEqual(self.ingest(project, {"type": "event", "payload": {}, **body})[0], 400)
+        status, _, _ = self.ingest(project, {"type": "event", "payload": {"nested": [1, True, None]},
                                             "timestamp": "2026-12-27T09:00:00+01:00"})
         self.assertEqual(status, 201)
         event = self.request("GET", "/api/telemetry")[1]["events"][0]
         self.assertEqual(event["occurred_at"], "2026-12-27T08:00:00+00:00")
         self.assertEqual(event["type"], "event")
         self.assertEqual(event["payload"], {"nested": [1, True, None]})
+        self.assertEqual(event["client_id"], "client-123")
+        self.assertEqual(event["client_public_key"], "test-public-key")
         self.assertEqual(self.request("GET", "/api/projects")[1]["projects"][0]["event_count"], 1)
 
     def test_project_and_type_filters_and_cursor_pagination(self):
@@ -214,6 +237,122 @@ class ServerTests(unittest.TestCase):
         self.csrf = ""
         self.assertEqual(self.ingest(project)[0], 201)
         self.assertEqual(self.request("GET", "/api/telemetry")[0], 401)
+
+    def test_http_and_untrusted_forwarded_headers_are_rejected_without_storing(self):
+        self.login()
+        project = self.project()
+        path = f"/v1/projects/{project['id']}/telemetry"
+        event = {"type": "request", "payload": {}, "client_id": "client",
+                 "client_public_key": "public-key", "timestamp": "2026-12-27T08:00:00Z"}
+        authorization = {"Authorization": "Bearer " + project["secret"]}
+        for protocol in ("", "http", "https,http", "https, https"):
+            status, value, _ = self.request("POST", path, event,
+                                            {**authorization, "X-Forwarded-Proto": protocol})
+            self.assertEqual(status, 403)
+            self.assertIn("HTTPS", value["error"])
+        self.server.trusted_proxies = set()
+        self.assertEqual(self.request("POST", path, event, authorization)[0], 403)
+        self.assertEqual(self.request("POST", path, event,
+                                      {**authorization, "Forwarded": "proto=https"})[0], 403)
+        self.assertEqual(self.request("GET", "/api/projects")[1]["projects"][0]["event_count"], 0)
+        self.server.trusted_proxies = {ipaddress.ip_address("127.0.0.1")}
+        self.assertEqual(self.request("POST", path, event, authorization)[0], 201)
+
+    def test_duplicate_forwarded_protocol_is_rejected(self):
+        self.login()
+        project = self.project()
+        connection = http.client.HTTPConnection(*self.server.server_address, timeout=5)
+        raw = json.dumps({"type": "event", "payload": {}, "client_id": "client",
+                          "client_public_key": "key", "timestamp": "2026-12-27T08:00:00Z"})
+        connection.putrequest("POST", f"/v1/projects/{project['id']}/telemetry")
+        for protocol in ("https", "https"):
+            connection.putheader("X-Forwarded-Proto", protocol)
+        connection.putheader("Authorization", "Bearer " + project["secret"])
+        connection.putheader("Content-Type", "application/json")
+        connection.putheader("Content-Length", str(len(raw)))
+        connection.endheaders(raw.encode())
+        response = connection.getresponse()
+        self.assertEqual(response.status, 403)
+        response.read()
+        connection.close()
+
+    def test_required_event_fields_and_metadata_validation(self):
+        self.login()
+        project = self.project()
+        path = f"/v1/projects/{project['id']}/telemetry"
+        event = {"type": "request", "payload": {}, "client_id": "client",
+                 "client_public_key": "public-key", "timestamp": "2026-12-27T08:00:00Z"}
+        headers = {"Authorization": "Bearer " + project["secret"]}
+        for field in event:
+            invalid = {key: value for key, value in event.items() if key != field}
+            self.assertEqual(self.request("POST", path, invalid, headers)[0], 400, field)
+        for field, limit in (("client_id", 256), ("client_public_key", 16384)):
+            for value in (None, 123, {}, "", "   ", "x" * (limit + 1)):
+                self.assertEqual(self.request("POST", path, {**event, field: value}, headers)[0], 400)
+        self.assertEqual(self.request("GET", "/api/telemetry")[1]["events"], [])
+        public_key = "-----BEGIN PUBLIC KEY-----\nexample-public-key\n-----END PUBLIC KEY-----"
+        self.assertEqual(self.request("POST", path, {**event, "client_public_key": public_key}, headers)[0], 201)
+        self.assertEqual(self.request("GET", "/api/telemetry")[1]["events"][0]["client_public_key"], public_key)
+
+    def test_existing_database_migrates_without_losing_telemetry(self):
+        old_path = Path(self.temp.name) / "old.sqlite3"
+        with closing(sqlite3.connect(old_path)) as db:
+            db.executescript("""
+                CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL,
+                    secret_hash TEXT NOT NULL, enabled INTEGER NOT NULL, created_at TEXT NOT NULL);
+                CREATE TABLE telemetry (id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                    type TEXT NOT NULL, payload TEXT NOT NULL, occurred_at TEXT NOT NULL,
+                    received_at TEXT NOT NULL);
+                INSERT INTO projects VALUES ('old', 'Legacy', 'hash', 1, '2026-12-27');
+                INSERT INTO telemetry (project_id, type, payload, occurred_at, received_at)
+                    VALUES ('old', 'old-event', '{}', '2026-12-27', '2026-12-27');
+            """)
+        store = Store(old_path)
+        with store.connect() as db:
+            row = dict(db.execute("SELECT * FROM telemetry").fetchone())
+            self.assertEqual(row["type"], "old-event")
+            self.assertIsNone(row["client_id"])
+            self.assertIsNone(row["client_public_key"])
+        Store(old_path)
+        with store.connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM telemetry").fetchone()[0], 1)
+
+    def test_native_tls_accepts_ingestion_without_forwarded_headers(self):
+        openssl = shutil.which("openssl")
+        if not openssl and os.name == "nt":
+            candidate = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Git" / "usr" / "bin" / "openssl.exe"
+            if candidate.is_file():
+                openssl = str(candidate)
+        if not openssl:
+            self.skipTest("OpenSSL is needed only to generate this test's temporary certificate.")
+        cert, key = Path(self.temp.name) / "cert.pem", Path(self.temp.name) / "key.pem"
+        subprocess.run([openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                        "-keyout", str(key), "-out", str(cert), "-days", "1",
+                        "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1,DNS:localhost"],
+                       check=True, capture_output=True, timeout=30)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.load_cert_chain(cert, key)
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join()
+        self.server = Server(("127.0.0.1", 0), self.store, "test-admin-password-long", tls_context=context)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.tls_client_context = ssl.create_default_context(cafile=str(cert))
+        self.login()
+        project = self.project()
+        event = {"type": "tls-event", "payload": {}, "client_id": "client",
+                 "client_public_key": "public-key", "timestamp": "2026-12-27T08:00:00Z"}
+        status, _, headers = self.request("POST", f"/v1/projects/{project['id']}/telemetry", event,
+                                          {"Authorization": "Bearer " + project["secret"], "X-Forwarded-Proto": ""})
+        self.assertEqual(status, 201)
+        self.assertEqual(headers["Strict-Transport-Security"], "max-age=31536000")
+        self.assertEqual(self.request("GET", "/api/telemetry")[1]["events"][0]["type"], "tls-event")
+        with patch.dict(os.environ, {"APPMAGNIFIQUE_TLS_CERT": str(cert),
+                                     "APPMAGNIFIQUE_PORT": str(self.server.server_port)}):
+            healthcheck()
 
 
 if __name__ == "__main__":

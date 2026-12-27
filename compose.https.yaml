@@ -1,0 +1,15 @@
+services:
+  appmagnifique:
+    environment:
+      APPMAGNIFIQUE_TLS_CERT: /certs/fullchain.pem
+      APPMAGNIFIQUE_TLS_KEY: /certs/private-key.pem
+      APPMAGNIFIQUE_SECURE_COOKIE: "true"
+    volumes:
+      - type: bind
+        source: ${APPMAGNIFIQUE_TLS_CERT:?Set the host certificate path in .env}
+        target: /certs/fullchain.pem
+        read_only: true
+      - type: bind
+        source: ${APPMAGNIFIQUE_TLS_KEY:?Set the host private key path in .env}
+        target: /certs/private-key.pem
+        read_only: true
