@@ -74,7 +74,7 @@ class Store:
                     ON telemetry(received_at);
             """)
             columns = {row["name"] for row in db.execute("PRAGMA table_info(telemetry)")}
-            for column in ("client_id", "client_public_key"):
+            for column in ("client_id", "client_public_key", "distro_id"):
                 if column not in columns:
                     db.execute(f"ALTER TABLE telemetry ADD COLUMN {column} TEXT")
             dashboards.initialize(db)
@@ -524,6 +524,10 @@ class Handler(BaseHTTPRequestHandler):
                 raise APIError(401, "Unknown, disabled, or unauthorized project.")
             project_id = project["id"]
             data = self.body()
+            distro_id = data.get("distroId")
+            if not isinstance(distro_id, str) or not 1 <= len(distro_id.strip()) <= 256:
+                raise APIError(400, "distroId is required and must be a non-empty string of at most 256 characters.")
+            distro_id = distro_id.strip()
             event_type = data.get("event_type", data.get("type"))
             if "type" in data and "event_type" in data and data["type"] != data["event_type"]:
                 raise APIError(400, "type and event_type must match when both are supplied.")
@@ -549,10 +553,10 @@ class Handler(BaseHTTPRequestHandler):
                 raise APIError(400, "Timestamp must be ISO 8601 with a timezone.")
             cursor = db.execute("""
                 INSERT INTO telemetry
-                    (project_id, type, payload, occurred_at, received_at, client_id, client_public_key)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                    (project_id, type, payload, occurred_at, received_at, client_id, client_public_key, distro_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """, (project_id, event_type.strip(), json.dumps(payload, allow_nan=False), occurred, received,
-                  metadata["client_id"], metadata["client_public_key"]))
+                  metadata["client_id"], metadata["client_public_key"], distro_id))
             event_id = cursor.lastrowid
             dashboards.record_metrics(db, project_id, event_type.strip(), payload)
         self.reply(201, {"id": event_id, "received_at": received})
@@ -584,6 +588,7 @@ class Handler(BaseHTTPRequestHandler):
         events = []
         for row in rows[:limit]:
             event = dict(row)
+            event["distroId"] = event.pop("distro_id")
             event["payload"] = json.loads(event["payload"])
             events.append(event)
         self.reply(200, {"events": events, "next_before": events[-1]["id"] if len(rows) > limit else None})

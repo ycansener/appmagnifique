@@ -222,7 +222,7 @@ requests, since a redirect cannot protect credentials already sent over HTTP.
 curl https://telemetry.example.com/v1/telemetry \
   -H 'Content-Type: application/json' \
   -H 'Authorization: Bearer YOUR_PROJECT_SECRET' \
-  -d '{"type":"request.completed","payload":{"status":200,"duration_ms":42},"client_id":"device-123","client_public_key":"YOUR_PUBLIC_KEY","timestamp":"2026-12-27T08:00:00Z"}'
+  -d '{"type":"request.completed","payload":{"status":200,"duration_ms":42},"distroId":"production-eu","client_id":"device-123","client_public_key":"YOUR_PUBLIC_KEY","timestamp":"2026-12-27T08:00:00Z"}'
 ```
 
 PowerShell:
@@ -232,7 +232,7 @@ Invoke-RestMethod -Method Post `
   -Uri 'https://telemetry.example.com/v1/telemetry' `
   -Headers @{ Authorization = 'Bearer YOUR_PROJECT_SECRET' } `
   -ContentType 'application/json' `
-  -Body '{"type":"request.completed","payload":{"status":200,"duration_ms":42},"client_id":"device-123","client_public_key":"YOUR_PUBLIC_KEY","timestamp":"2026-12-27T08:00:00Z"}'
+  -Body '{"type":"request.completed","payload":{"status":200,"duration_ms":42},"distroId":"production-eu","client_id":"device-123","client_public_key":"YOUR_PUBLIC_KEY","timestamp":"2026-12-27T08:00:00Z"}'
 ```
 
 Successful ingestion returns `201` with an event ID and server receipt time.
@@ -253,11 +253,19 @@ Each request is one event, with a maximum JSON body size of 256 KiB:
 | --- | --- |
 | `type` | Required event type, 1–100 characters. |
 | `payload` | Required JSON object; arbitrary application telemetry. |
+| `distroId` | Required nonempty string, at most 256 characters; identifies the distribution. |
 | `client_id` | Required nonempty string, at most 256 characters. |
 | `client_public_key` | Required nonempty string, at most 16,384 characters; multiline PEM is accepted. |
 | `timestamp` | Required ISO 8601 timestamp with a timezone, normalized to UTC. |
 
-The event type, client ID, and public key are trimmed. Client IDs and public keys
+Missing, null, blank, non-string, or oversized `distroId` values return **400 Bad
+Request** with `{"error":"distroId is required and must be a non-empty string of at most 256 characters."}`.
+The exact field name is `distroId`, at the top level, on both ingestion routes.
+Update existing callers to include it (SDK 0.3.0 adds the corresponding required
+option). Accepted values are stored with each event and returned as `distroId`
+by the admin telemetry API. Historical events remain intact with `distroId: null`.
+
+The event type, distro ID, client ID, and public key are trimmed. Client IDs and public keys
 are caller-supplied metadata, **not verified identities**. Public keys are stored
 as opaque text; this endpoint does not verify signatures or possession of a
 private key. The registered project bearer secret remains required for

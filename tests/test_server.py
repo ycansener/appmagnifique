@@ -77,7 +77,7 @@ class ServerTests(unittest.TestCase):
         return value
 
     def ingest(self, project, body=None, secret=None, *, secret_only=False):
-        event = {"client_id": "client-123", "client_public_key": "test-public-key",
+        event = {"client_id": "client-123", "client_public_key": "test-public-key", "distroId": "test-distro",
                  "timestamp": "2026-12-27T09:00:00+01:00"}
         event.update(body if body is not None else {"type": "request", "payload": {"duration": 42}})
         path = "/v1/telemetry" if secret_only else f"/v1/projects/{project['id']}/telemetry"
@@ -102,6 +102,32 @@ class ServerTests(unittest.TestCase):
         with self.store.connect() as db:
             events = db.execute("SELECT project_id FROM telemetry ORDER BY id").fetchall()
         self.assertEqual([row["project_id"] for row in events], [first["id"], second["id"]])
+
+    def test_distro_id_is_required_on_both_routes_and_persisted(self):
+        self.login()
+        project = self.project()
+        event = {"type": "request", "payload": {}, "client_id": "client",
+                 "client_public_key": "public-key", "timestamp": "2026-12-27T08:00:00Z"}
+        headers = {"Authorization": "Bearer " + project["secret"]}
+        for path in ("/v1/telemetry", f"/v1/projects/{project['id']}/telemetry"):
+            invalid_events = [event, {**event, "distro_id": "wrong-field-name"}]
+            invalid_events.extend({**event, "distroId": value}
+                                  for value in (None, 42, False, [], {}, "", " \t ", "x" * 257))
+            for invalid in invalid_events:
+                with self.subTest(path=path, distroId=invalid.get("distroId")):
+                    status, response, _ = self.request("POST", path, invalid, headers)
+                    self.assertEqual(status, 400)
+                    self.assertEqual(response["error"],
+                                     "distroId is required and must be a non-empty string of at most 256 characters.")
+        self.assertEqual(self.request("GET", "/api/telemetry")[1]["events"], [])
+        self.assertEqual(self.request("GET", f"/api/projects/{project['id']}/event-types")[1]["event_types"], [])
+        for path in ("/v1/telemetry", f"/v1/projects/{project['id']}/telemetry"):
+            self.assertEqual(self.request("POST", path, {**event, "distroId": " distro-42 "}, headers)[0], 201)
+        self.server.store = Store(self.path)
+        events = self.request("GET", "/api/telemetry")[1]["events"]
+        self.assertEqual([entry["distroId"] for entry in events], ["distro-42"] * 2)
+        with self.store.connect() as db:
+            self.assertEqual([row[0] for row in db.execute("SELECT distro_id FROM telemetry")], ["distro-42"] * 2)
 
     def test_secret_only_ingestion_tracks_rotation_pause_delete_and_stable_history(self):
         self.login()
@@ -270,6 +296,7 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(event["payload"], {"nested": [1, True, None]})
         self.assertEqual(event["client_id"], "client-123")
         self.assertEqual(event["client_public_key"], "test-public-key")
+        self.assertEqual(event["distroId"], "test-distro")
         self.assertEqual(self.request("GET", "/api/projects")[1]["projects"][0]["event_count"], 1)
 
     def test_project_and_type_filters_and_cursor_pagination(self):
@@ -329,7 +356,7 @@ class ServerTests(unittest.TestCase):
         self.login()
         project = self.project()
         path = f"/v1/projects/{project['id']}/telemetry"
-        event = {"type": "request", "payload": {}, "client_id": "client",
+        event = {"type": "request", "payload": {}, "client_id": "client", "distroId": "test-distro",
                  "client_public_key": "public-key", "timestamp": "2026-12-27T08:00:00Z"}
         authorization = {"Authorization": "Bearer " + project["secret"]}
         for protocol in ("", "http", "https,http", "https, https"):
@@ -349,7 +376,7 @@ class ServerTests(unittest.TestCase):
         self.login()
         project = self.project()
         connection = http.client.HTTPConnection(*self.server.server_address, timeout=5)
-        raw = json.dumps({"type": "event", "payload": {}, "client_id": "client",
+        raw = json.dumps({"type": "event", "payload": {}, "client_id": "client", "distroId": "test-distro",
                           "client_public_key": "key", "timestamp": "2026-12-27T08:00:00Z"})
         connection.putrequest("POST", f"/v1/projects/{project['id']}/telemetry")
         for protocol in ("https", "https"):
@@ -367,7 +394,7 @@ class ServerTests(unittest.TestCase):
         self.login()
         project = self.project()
         path = f"/v1/projects/{project['id']}/telemetry"
-        event = {"type": "request", "payload": {}, "client_id": "client",
+        event = {"type": "request", "payload": {}, "client_id": "client", "distroId": "test-distro",
                  "client_public_key": "public-key", "timestamp": "2026-12-27T08:00:00Z"}
         headers = {"Authorization": "Bearer " + project["secret"]}
         for field in event:
@@ -401,6 +428,7 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(row["type"], "old-event")
             self.assertIsNone(row["client_id"])
             self.assertIsNone(row["client_public_key"])
+            self.assertIsNone(row["distro_id"])
             self.assertEqual(dashboards.catalogue(db, "old")["event_types"][0]["metrics"][1]["path"], "/duration")
         Store(old_path)
         with store.connect() as db:
@@ -431,7 +459,7 @@ class ServerTests(unittest.TestCase):
         self.tls_client_context = ssl.create_default_context(cafile=str(cert))
         self.login()
         project = self.project()
-        event = {"type": "tls-event", "payload": {}, "client_id": "client",
+        event = {"type": "tls-event", "payload": {}, "client_id": "client", "distroId": "test-distro",
                  "client_public_key": "public-key", "timestamp": "2026-12-27T08:00:00Z"}
         status, _, headers = self.request("POST", f"/v1/projects/{project['id']}/telemetry", event,
                                           {"Authorization": "Bearer " + project["secret"], "X-Forwarded-Proto": ""})

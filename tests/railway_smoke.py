@@ -64,10 +64,13 @@ def main():
     if "--require-existing" in sys.argv:
         assert sum(project["event_count"] for project in result["projects"]) > 0
     assert request("POST", "/api/projects", {"name": "not-allowed"}, admin)[0] == 409
-    body = {"event_type": "deployment.smoke", "payload": {"duration": 12}, "client_id": "ci",
+    body = {"event_type": "deployment.smoke", "payload": {"duration": 12}, "client_id": "ci", "distroId": "ci-distro",
             "client_public_key": "test-public-key", "timestamp": "2026-12-27T08:00:00Z"}
     for name, secret in (first, second):
         assert request("POST", "/v1/telemetry", body, {"Authorization": "Bearer " + secret})[0] == 201
+    missing_distro = {key: value for key, value in body.items() if key != "distroId"}
+    status, rejected, _ = request("POST", "/v1/telemetry", missing_distro, {"Authorization": "Bearer " + first[1]})
+    assert status == 400 and "distroId is required" in rejected["error"]
     path = "/v1/projects/" + quote(second[0], safe="") + "/telemetry"
     assert request("POST", path, body, {"Authorization": "Bearer " + first[1]})[0] == 401
     assert request("POST", path, body, {"Authorization": "Bearer " + second[1]})[0] == 201

@@ -137,6 +137,7 @@ async function loadEvents(older = false) {
     time.dateTime = event.received_at;
     summary.append(element("strong", event.type), element("span", event.project_name), time);
     details.append(summary, element("p", `Event #${event.id} · Occurred ${event.occurred_at}`));
+    if (event.distroId !== null) details.append(element("p", `Distro: ${event.distroId}`));
     if (event.client_id !== null) details.append(element("p", `Client: ${event.client_id}`));
     if (event.client_public_key !== null) {
       details.append(element("p", "Client public key"), element("pre", event.client_public_key));

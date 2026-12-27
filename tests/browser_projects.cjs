@@ -61,7 +61,7 @@ async function main() {
   function request(url, secret) {
     return new Promise((resolve, reject) => {
       const body = secret === undefined ? undefined : JSON.stringify({
-        type: "web.project.event", payload: { status: 200 }, client_id: "web-test",
+        type: "web.project.event", payload: { status: 200 }, client_id: "web-test", distroId: "browser-distro",
         client_public_key: "test-public-key", timestamp: new Date().toISOString(),
       });
       const outgoing = https.request(url, {
