@@ -58,10 +58,10 @@ async function main() {
     return `https://127.0.0.1:${port}`;
   }
 
-  function request(url, secret) {
+  function request(url, secret, type = "web.project.event") {
     return new Promise((resolve, reject) => {
       const body = secret === undefined ? undefined : JSON.stringify({
-        type: "web.project.event", payload: { status: 200 }, client_id: "web-test", distro_id: "browser-distro",
+        type, payload: { status: 200 }, client_id: "web-test", distro_id: "browser-distro",
         client_public_key: "test-public-key", timestamp: new Date().toISOString(),
       });
       const outgoing = https.request(url, {
@@ -128,7 +128,16 @@ async function main() {
     assert.equal(listed.management, "portal");
     assert.ok(!JSON.stringify(listed).includes(secret));
     assert.ok(!JSON.stringify(listed).includes("secret_hash"));
+    assert.equal(await request(endpoint, secret), 403);
+    await page.getByText("Project settings", { exact: true }).click();
+    await page.getByLabel("Accepted event types for Web-created project", { exact: true }).fill("web.project.event");
+    await page.getByRole("button", { name: "Save accepted events", exact: true }).click();
+    await page.waitForFunction(() => document.querySelector("#projects textarea")?.value === "web.project.event"
+      && !document.querySelector("#projects details").open);
     assert.equal(await request(endpoint, secret), 201);
+    assert.equal(await request(endpoint, secret, "unregistered.event"), 403);
+    const configured = await (await page.request.get(`${base}/api/projects`)).json();
+    assert.deepEqual(configured.projects[0].allowed_event_types, ["web.project.event"]);
     assert.equal(await request(endpoint, savedHash(projectId)), 401);
     page.once("dialog", (dialog) => dialog.accept());
     await page.getByRole("button", { name: "Rotate secret", exact: true }).click();
@@ -147,6 +156,7 @@ async function main() {
     await page.locator("#project-form").waitFor({ state: "visible" });
     assert.equal(await page.locator("#credential").isVisible(), false);
     assert.equal(await page.locator("#new-secret").inputValue(), "");
+    assert.equal(await page.getByLabel("Accepted event types for Web-created project", { exact: true }).inputValue(), "web.project.event");
     await page.reload();
     await page.locator("#project-form").waitFor({ state: "visible" });
     assert.equal(await page.locator("#credential").isVisible(), false);
@@ -158,6 +168,7 @@ async function main() {
     base = await startServer();
     assert.equal(await request(`${base}/health`), 200);
     assert.equal(await request(`${base}/v1/telemetry`, regenerated), 201);
+    assert.equal(await request(`${base}/v1/telemetry`, regenerated, "unregistered.event"), 403);
     assert.equal(await request(`${base}/v1/telemetry`, secret), 401);
     assert.deepEqual(errors, []);
     console.log("Browser regression passed: direct project-page login, web-mode startup, name-only creation, hashed storage, regeneration, rejected old secrets, navigation clears revealed credentials, reload/logout, and restart persistence.");

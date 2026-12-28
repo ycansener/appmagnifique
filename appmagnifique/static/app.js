@@ -97,6 +97,9 @@ async function loadProjects() {
     const title = element("strong", project.name);
     title.append(element("span", project.enabled ? "Active" : "Paused", `badge${project.enabled ? "" : " off"}`));
     info.append(title, element("p", `${project.event_count.toLocaleString()} events · ${project.last_received_at ? "Last received " + new Date(project.last_received_at).toLocaleString() : "Waiting for first event"}`));
+    info.append(element("p", project.allowed_event_types.length
+      ? `Accepted event types: ${project.allowed_event_types.join(", ")}`
+      : "No accepted event types. Configure project settings before sending telemetry."));
     const actions = element("div", "", "actions");
     if (managed) {
       actions.append(element("span", project.enabled ? "Environment-managed" : "Not configured · history retained", "muted"));
@@ -123,6 +126,28 @@ async function loadProjects() {
         await refresh();
       }, "danger"),
     );
+    const settings = element("details", "", "project-settings");
+    settings.append(element("summary", "Project settings"));
+    const form = element("form", "");
+    const label = element("label", `Accepted event types for ${project.name}`);
+    const input = element("textarea", "");
+    input.rows = 4;
+    input.value = project.allowed_event_types.join("\n");
+    input.placeholder = "request.completed\nuser.signed_up";
+    label.append(input);
+    const save = element("button", "Save accepted events", "primary");
+    save.type = "submit";
+    form.append(label, element("p", "One exact, case-sensitive event name per line (up to 100). An empty list rejects all events. Changes apply immediately; existing telemetry is retained."), save);
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      run(async () => {
+        const allowed_event_types = input.value.split(/\r?\n/).map((name) => name.trim()).filter(Boolean);
+        await api(`/api/projects/${project.id}`, "PATCH", { allowed_event_types });
+        await refresh();
+      }, save);
+    });
+    settings.append(form);
+    info.append(settings);
     row.append(info, actions);
     $("projects").append(row);
   }

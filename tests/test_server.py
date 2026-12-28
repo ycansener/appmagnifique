@@ -69,7 +69,7 @@ class ServerTests(unittest.TestCase):
         self.csrf = value["csrf"]
 
     def project(self, name="First project", secret=None):
-        body = {"name": name}
+        body = {"name": name, "allowed_event_types": ["request", "event", "a", "b", "other", "unrelated", "tls-event"]}
         if secret is not None:
             body["secret"] = secret
         status, value, _ = self.request("POST", "/api/projects", body)
@@ -130,6 +130,82 @@ class ServerTests(unittest.TestCase):
         with self.store.connect() as db:
             self.assertEqual([row[0] for row in db.execute("SELECT distro_id FROM telemetry")], ["distro-42"] * 2)
 
+    def test_project_event_allowlist_enforces_both_routes_and_preserves_history(self):
+        self.login()
+        status, first, _ = self.request("POST", "/api/projects", {"name": "Locked"})
+        self.assertEqual(status, 201)
+        self.assertEqual(first["allowed_event_types"], [])
+        second = self.project("Other")
+        paths = ("/v1/telemetry", f"/v1/projects/{first['id']}/telemetry", "/v1/projects/Locked/telemetry")
+        event = {"type": "request", "payload": {"rejected_metric": 1}, "distro_id": "test",
+                 "client_id": "client", "client_public_key": "key", "timestamp": "2026-12-27T08:00:00Z"}
+        headers = {"Authorization": "Bearer " + first["secret"]}
+        for path in paths:
+            status, response, _ = self.request("POST", path, event, headers)
+            self.assertEqual(status, 403)
+            self.assertIn("Event type is not accepted", response["error"])
+        self.assertEqual(self.request("GET", "/api/telemetry")[1]["events"], [])
+        self.assertEqual(self.request("GET", f"/api/projects/{first['id']}/event-types")[1]["event_types"], [])
+        self.assertEqual(self.ingest(second)[0], 201)
+        self.assertEqual(self.request("PATCH", f"/api/projects/{first['id']}",
+                                      {"allowed_event_types": [" request ", "request"]})[0], 200)
+        self.server.store = Store(self.path)
+        listed = self.request("GET", "/api/projects")[1]["projects"]
+        self.assertEqual(next(p for p in listed if p["id"] == first["id"])["allowed_event_types"], ["request"])
+        for path in paths:
+            self.assertEqual(self.request("POST", path, {**event, "type": " request "}, headers)[0], 201)
+            self.assertEqual(self.request("POST", path, {**event, "type": "Request"}, headers)[0], 403)
+            self.assertEqual(self.request("POST", path, {**event, "type": "request.other"}, headers)[0], 403)
+        alias = {key: value for key, value in event.items() if key != "type"}
+        self.assertEqual(self.request("POST", "/v1/telemetry", {**alias, "event_type": "request"}, headers)[0], 201)
+        self.assertEqual(self.request("PATCH", f"/api/projects/{first['id']}",
+                                      {"allowed_event_types": []})[0], 200)
+        self.server.store = Store(self.path)
+        self.assertEqual(self.ingest(first, secret_only=True)[0], 403)
+        self.assertEqual(self.ingest(second)[0], 201)
+        self.assertEqual(len(self.request("GET", "/api/telemetry")[1]["events"]), 6)
+        self.assertEqual(len(self.request("GET", f"/api/projects/{first['id']}/event-types")[1]["event_types"]), 1)
+
+    def test_project_event_allowlist_validation_auth_and_atomic_updates(self):
+        self.login()
+        project = self.project()
+        path = f"/api/projects/{project['id']}"
+        for invalid in (None, {}, "request", [None], [42], [""], [" "], ["x" * 101], ["a"] * 101):
+            with self.subTest(invalid=invalid):
+                self.assertEqual(self.request("PATCH", path,
+                                              {"name": "Not saved", "allowed_event_types": invalid})[0], 400)
+                self.assertEqual(self.request("POST", "/api/projects",
+                                              {"name": "Invalid", "allowed_event_types": invalid})[0], 400)
+        listed = self.request("GET", "/api/projects")[1]["projects"]
+        self.assertEqual(len(listed), 1)
+        self.assertEqual(listed[0]["name"], project["name"])
+        self.assertIn("request", listed[0]["allowed_event_types"])
+        self.assertEqual(self.request("PATCH", path, {"allowed_event_types": []},
+                                      {"X-CSRF-Token": ""})[0], 403)
+        self.cookie, self.csrf = "", ""
+        self.assertEqual(self.request("PATCH", path, {"allowed_event_types": []})[0], 401)
+
+    def test_environment_project_event_settings_survive_sync_and_restrict_mutations(self):
+        self.login()
+        credentials = {"Configured": "environment-unique-secret"}
+        self.server.project_credentials = self.store.sync_projects(credentials)
+        project = self.request("GET", "/api/projects")[1]["projects"][0]
+        project["secret"] = credentials["Configured"]
+        path = f"/api/projects/{project['id']}"
+        self.assertEqual(project["allowed_event_types"], [])
+        self.assertEqual(self.ingest(project, secret_only=True)[0], 403)
+        self.assertEqual(self.request("PATCH", path, {"allowed_event_types": ["request"]})[0], 200)
+        for data in ({"name": "No"}, {"enabled": False},
+                     {"allowed_event_types": [], "name": "No"}):
+            self.assertEqual(self.request("PATCH", path, data)[0], 409)
+        self.assertEqual(self.request("DELETE", path)[0], 409)
+        self.assertEqual(self.request("POST", path + "/secret", {})[0], 409)
+        self.server.store = Store(self.path)
+        self.server.project_credentials = self.server.store.sync_projects(credentials)
+        self.assertEqual(self.ingest(project, secret_only=True)[0], 201)
+        self.assertEqual(self.ingest(project, {"type": "unknown", "payload": {}}, secret_only=True)[0], 403)
+        self.assertEqual(self.request("GET", "/api/projects")[1]["projects"][0]["allowed_event_types"], ["request"])
+
     def test_secret_only_ingestion_tracks_rotation_pause_delete_and_stable_history(self):
         self.login()
         project = self.project()
@@ -167,6 +243,7 @@ class ServerTests(unittest.TestCase):
         credentials = {"App one": "unique-secret-for-app-one", "App two": "unique-secret-for-app-two"}
         self.server.project_credentials = self.store.sync_projects(credentials)
         with self.store.connect() as db:
+            db.execute("UPDATE projects SET allowed_event_types = ?", (json.dumps(["request"]),))
             projects = {row["name"]: dict(row) for row in db.execute("SELECT * FROM projects")}
             db.execute("UPDATE projects SET secret_hash = 'tampered'")
         for name, secret in credentials.items():
@@ -441,6 +518,7 @@ class ServerTests(unittest.TestCase):
             self.assertIsNone(row["client_id"])
             self.assertIsNone(row["client_public_key"])
             self.assertIsNone(row["distro_id"])
+            self.assertEqual(db.execute("SELECT allowed_event_types FROM projects WHERE id = 'old'").fetchone()[0], "[]")
             self.assertEqual(dashboards.catalogue(db, "old")["event_types"][0]["metrics"][1]["path"], "/duration")
         Store(old_path)
         with store.connect() as db:
@@ -589,6 +667,9 @@ class ServerTests(unittest.TestCase):
         self.login()
         secrets_by_name = {"App one": "unique-secret-for-app-one", "App two": "unique-secret-for-app-two"}
         self.server.project_credentials = self.store.sync_projects(secrets_by_name)
+        for project in self.request("GET", "/api/projects")[1]["projects"]:
+            self.assertEqual(self.request("PATCH", f"/api/projects/{project['id']}",
+                                          {"allowed_event_types": ["request"]})[0], 200)
         response = self.request("GET", "/api/projects")[1]
         self.assertEqual(response["management"], "environment")
         projects = {row["name"]: row for row in response["projects"]}

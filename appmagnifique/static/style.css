@@ -7,3 +7,4 @@ header{gap:16px}.brand{min-width:0}.brand-logo{display:block;max-width:100%;heig
 @media(max-width:700px){.brand-logo{width:205px}}
 .portal-nav{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:28px;border-bottom:1px solid var(--line);padding-bottom:12px}.portal-nav a{padding:9px 16px;border-radius:8px;text-decoration:none;color:var(--muted);font-weight:600}.portal-nav a:hover{background:#edf5f3;color:var(--accent)}.portal-nav a[aria-current="page"]{background:var(--accent);color:white}
 @media(max-width:700px){.portal-nav{gap:4px}.portal-nav a{flex:1;text-align:center;padding:9px 10px}}
+.project>div:first-child{flex:1;min-width:0}.project-settings{margin-top:12px}.project-settings form{margin-top:14px}.project-settings textarea{font:inherit;border:1px solid #c9d7d9;border-radius:8px;padding:10px 13px;width:100%;resize:vertical;background:white;color:var(--ink)}.project-settings p{margin:10px 0}

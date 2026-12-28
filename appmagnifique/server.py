@@ -77,6 +77,9 @@ class Store:
             for column in ("client_id", "client_public_key", "distro_id"):
                 if column not in columns:
                     db.execute(f"ALTER TABLE telemetry ADD COLUMN {column} TEXT")
+            project_columns = {row["name"] for row in db.execute("PRAGMA table_info(projects)")}
+            if "allowed_event_types" not in project_columns:
+                db.execute("ALTER TABLE projects ADD COLUMN allowed_event_types TEXT NOT NULL DEFAULT '[]'")
             dashboards.initialize(db)
 
     def sync_projects(self, projects):
@@ -424,13 +427,14 @@ class Handler(BaseHTTPRequestHandler):
     def projects(self):
         with self.server.store.connect() as db:
             rows = db.execute("""
-                SELECT p.id, p.name, p.enabled, p.created_at,
+                SELECT p.id, p.name, p.enabled, p.created_at, p.allowed_event_types,
                     COUNT(t.id) AS event_count, MAX(t.received_at) AS last_received_at,
                     SUM(CASE WHEN t.received_at >= ? THEN 1 ELSE 0 END) AS events_today
                 FROM projects p LEFT JOIN telemetry t ON t.project_id = p.id
                 GROUP BY p.id ORDER BY p.created_at DESC, p.id
             """, (datetime.now(timezone.utc).date().isoformat(),)).fetchall()
-        self.reply(200, {"projects": [dict(row) for row in rows],
+        projects = [{**dict(row), "allowed_event_types": json.loads(row["allowed_event_types"])} for row in rows]
+        self.reply(200, {"projects": projects,
                          "management": "environment" if self.server.project_credentials is not None else "portal"})
 
     def get_secret(self, data):
@@ -452,13 +456,23 @@ class Handler(BaseHTTPRequestHandler):
             raise APIError(409, "Projects are managed through APPMAGNIFIQUE_PROJECTS. Update it and restart the service.")
         data = self.body()
         name, secret = self.get_name(data), self.get_secret(data)
+        allowed_event_types = self.get_allowed_event_types(data.get("allowed_event_types", []))
         project_id = secrets.token_hex(16)
         with self.server.store.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             digest = self.unique_secret_hash(db, secret)
-            db.execute("INSERT INTO projects VALUES (?, ?, ?, 1, ?)",
-                       (project_id, name, digest, now()))
-        self.reply(201, {"id": project_id, "name": name, "secret": secret})
+            db.execute("""INSERT INTO projects (id, name, secret_hash, enabled, created_at, allowed_event_types)
+                       VALUES (?, ?, ?, 1, ?, ?)""",
+                       (project_id, name, digest, now(), json.dumps(allowed_event_types)))
+        self.reply(201, {"id": project_id, "name": name, "secret": secret,
+                         "allowed_event_types": allowed_event_types})
+
+    def get_allowed_event_types(self, value):
+        if not isinstance(value, list) or len(value) > 100:
+            raise APIError(400, "allowed_event_types must be an array of at most 100 event names.")
+        if any(not isinstance(item, str) or not 1 <= len(item.strip()) <= 100 for item in value):
+            raise APIError(400, "Each allowed event type must contain 1–100 characters.")
+        return sorted({item.strip() for item in value})
 
     def unique_secret_hash(self, db, secret, project_id=""):
         digest = secret_hash(secret)
@@ -468,7 +482,8 @@ class Handler(BaseHTTPRequestHandler):
         return digest
 
     def update_project(self, project_id, rotate):
-        if self.server.project_credentials is not None:
+        managed = self.server.project_credentials is not None
+        if managed and (rotate or self.command != "PATCH"):
             raise APIError(409, "Projects are managed through APPMAGNIFIQUE_PROJECTS. Update it and restart the service.")
         if rotate and self.command != "POST":
             raise APIError(405, "Use POST to rotate a secret.")
@@ -488,8 +503,14 @@ class Handler(BaseHTTPRequestHandler):
                 result = {"ok": True}
             else:
                 data = self.body()
-                if not data or set(data) - {"name", "enabled"}:
-                    raise APIError(400, "Provide name and/or enabled.")
+                if managed and set(data) - {"allowed_event_types"}:
+                    raise APIError(409, "Projects and secrets are managed through APPMAGNIFIQUE_PROJECTS. Only allowed_event_types can be edited here.")
+                if not data or set(data) - {"name", "enabled", "allowed_event_types"}:
+                    raise APIError(400, "Provide name, enabled, and/or allowed_event_types.")
+                if "allowed_event_types" in data:
+                    allowed = self.get_allowed_event_types(data["allowed_event_types"])
+                    db.execute("UPDATE projects SET allowed_event_types = ? WHERE id = ?",
+                               (json.dumps(allowed), project_id))
                 if "name" in data:
                     db.execute("UPDATE projects SET name = ? WHERE id = ?", (self.get_name(data), project_id))
                 if "enabled" in data:
@@ -555,6 +576,10 @@ class Handler(BaseHTTPRequestHandler):
                 occurred = timestamp.astimezone(timezone.utc).isoformat()
             except (TypeError, ValueError, OverflowError):
                 raise APIError(400, "Timestamp must be ISO 8601 with a timezone.")
+            allowed = json.loads(db.execute("SELECT allowed_event_types FROM projects WHERE id = ?",
+                                           (project_id,)).fetchone()["allowed_event_types"])
+            if event_type.strip() not in allowed:
+                raise APIError(403, "Event type is not accepted by this project. Configure allowed_event_types in the project settings.")
             cursor = db.execute("""
                 INSERT INTO telemetry
                     (project_id, type, payload, occurred_at, received_at, client_id, client_public_key, distro_id)

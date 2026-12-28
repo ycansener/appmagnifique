@@ -158,6 +158,39 @@ responses are marked `Cache-Control: no-store`; dismissing them, signing out, or
 reloading clears the displayed plaintext. Save your secret in a secret manager:
 it cannot be recovered from the stored hash.
 
+## Accepted event types
+
+Under **Projects**, open a project's **Project settings**, enter its accepted
+event types (one per line), and choose **Save accepted events**. This works for
+both web-managed and environment-managed projects; environment onboarding still
+controls names, secrets, and activation. Event settings are persisted in SQLite
+and survive restarts, credential rotation, and environment synchronization.
+
+Only explicitly listed event types can be ingested. Matching is exact and
+case-sensitive after trimming surrounding whitespace, including when using the
+`event_type` alias. Unlisted events receive **HTTP 403** with an explanation;
+neither telemetry nor metric fields are stored. Changes apply immediately on
+both ingestion endpoints. Removing a type does not delete its existing events
+or dashboard data.
+
+**New and existing projects start with an empty list when this feature is first
+installed. An empty list rejects all events.** Configure every existing project's
+accepted types after upgrading; telemetry already stored is preserved.
+There is no implicit wildcard or automatic acceptance of new types.
+
+Administrators can also set `allowed_event_types` as a JSON array when creating
+a web-managed project (`POST /api/projects`) or updating any project
+(`PATCH /api/projects/{id}`), for example:
+
+```json
+{"allowed_event_types": ["request.completed", "user.signed_up"]}
+```
+
+The list allows at most 100 names, each 1–100 characters; duplicates are removed.
+These admin requests require a signed-in session and CSRF token. SDK payloads
+are unchanged: configure the project's accepted types to match the event names
+your application sends.
+
 Project creation, rename, pause/enable, deletion, and rotation use the existing
 admin session and CSRF protection. Ingestion still requires HTTPS and a matching
 project-specific secret; a stored hash cannot be used directly as the bearer secret.

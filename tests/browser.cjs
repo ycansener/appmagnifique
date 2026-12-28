@@ -118,6 +118,13 @@ async function main() {
     assert.equal(await page.locator("#ingestion-endpoint").count(), 1);
     assert.ok(!(await page.locator("#projects").textContent()).includes("/v1/"));
     assert.ok(!(await page.locator("#projects").textContent()).includes("Project ID:"));
+    const projectCard = page.locator(".project").filter({ has: page.locator("strong").filter({ hasText: "Browser project" }) });
+    await projectCard.getByText("Project settings", { exact: true }).click();
+    await projectCard.getByLabel("Accepted event types for Browser project", { exact: true }).fill("browser.event");
+    await projectCard.getByRole("button", { name: "Save accepted events", exact: true }).click();
+    await page.waitForFunction(() => [...document.querySelectorAll("#projects .project")].some((card) =>
+      card.querySelector("strong").textContent.includes("Browser project")
+      && card.querySelector("textarea").value === "browser.event" && !card.querySelector("details").open));
     const secret = projectSecret;
     assert.ok(endpoint.startsWith("https://"));
     const ingest = await request(endpoint, {

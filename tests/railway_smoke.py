@@ -63,11 +63,18 @@ def main():
     assert len(result["projects"]) == 2
     if "--require-existing" in sys.argv:
         assert sum(project["event_count"] for project in result["projects"]) > 0
+        assert all(project["allowed_event_types"] == ["deployment.smoke"] for project in result["projects"])
+    for project in result["projects"]:
+        assert request("PATCH", "/api/projects/" + project["id"],
+                       {"allowed_event_types": ["deployment.smoke"]}, admin)[0] == 200
     assert request("POST", "/api/projects", {"name": "not-allowed"}, admin)[0] == 409
     body = {"event_type": "deployment.smoke", "payload": {"duration": 12}, "client_id": "ci", "distro_id": "ci-distro",
             "client_public_key": "test-public-key", "timestamp": "2026-12-27T08:00:00Z"}
     for name, secret in (first, second):
         assert request("POST", "/v1/telemetry", body, {"Authorization": "Bearer " + secret})[0] == 201
+        status, rejected, _ = request("POST", "/v1/telemetry", {**body, "event_type": "unregistered"},
+                                     {"Authorization": "Bearer " + secret})
+        assert status == 403 and "not accepted" in rejected["error"]
     missing_distro = {key: value for key, value in body.items() if key != "distro_id"}
     status, rejected, _ = request("POST", "/v1/telemetry", missing_distro, {"Authorization": "Bearer " + first[1]})
     assert status == 400 and "distro_id is required" in rejected["error"]
