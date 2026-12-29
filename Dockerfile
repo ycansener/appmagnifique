@@ -1,5 +1,6 @@
 FROM python:3.13-slim
 LABEL org.opencontainers.image.source="https://github.com/ycansener/appmagnifique" \
+      org.opencontainers.image.version="0.4.0" \
       org.opencontainers.image.description="Self-hosted project-scoped telemetry and dashboards"
 WORKDIR /app
 COPY appmagnifique /app/appmagnifique

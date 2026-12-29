@@ -75,6 +75,14 @@ def main():
         status, rejected, _ = request("POST", "/v1/telemetry", {**body, "event_type": "unregistered"},
                                      {"Authorization": "Bearer " + secret})
         assert status == 403 and "not accepted" in rejected["error"]
+        event = {**body, "event_id": "railway-batch-smoke"}
+        batch = {"events": [event, event, {**event, "event_id": "rejected", "event_type": "unregistered"}]}
+        status, receipts, _ = request("POST", "/v1/telemetry/batch", batch, {"Authorization": "Bearer " + secret})
+        assert status == 200
+        assert [result["status"] for result in receipts["results"]] == [201, 201, 403]
+        assert receipts["results"][0] == receipts["results"][1]
+        status, duplicate, _ = request("POST", "/v1/telemetry", event, {"Authorization": "Bearer " + secret})
+        assert status == 201 and duplicate["id"] == receipts["results"][0]["id"]
     missing_distro = {key: value for key, value in body.items() if key != "distro_id"}
     status, rejected, _ = request("POST", "/v1/telemetry", missing_distro, {"Authorization": "Bearer " + first[1]})
     assert status == 400 and "distro_id is required" in rejected["error"]

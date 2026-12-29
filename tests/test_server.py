@@ -12,6 +12,7 @@ import threading
 import time
 import unittest
 from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
@@ -165,6 +166,96 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(self.ingest(second)[0], 201)
         self.assertEqual(len(self.request("GET", "/api/telemetry")[1]["events"]), 6)
         self.assertEqual(len(self.request("GET", f"/api/projects/{first['id']}/event-types")[1]["event_types"]), 1)
+
+    def batch_event(self, event_id="batch-1", **changes):
+        return {"event_id": event_id, "type": "request", "payload": {"duration": 42},
+                "client_id": "client", "client_public_key": "public", "distro_id": "test",
+                "timestamp": "2026-12-27T08:00:00Z", **changes}
+
+    def test_batch_partial_acceptance_and_project_isolation(self):
+        self.login()
+        first, second = self.project(), self.project("Second")
+        events = [self.batch_event(), self.batch_event("rejected", type="unknown", payload={"private": 7}),
+                  self.batch_event("bad", distro_id=""), self.batch_event("alias", event_type="request",
+                                                                          project_id=second["id"])]
+        status, result, _ = self.request("POST", "/v1/telemetry/batch", {"events": events},
+                                         {"Authorization": "Bearer " + first["secret"]})
+        self.assertEqual(status, 200)
+        self.assertEqual([r["status"] for r in result["results"]], [201, 403, 400, 201])
+        self.assertEqual([r["event_id"] for r in result["results"]], ["batch-1", "rejected", "bad", "alias"])
+        self.assertIn("not accepted", result["results"][1]["error"])
+        stored = self.request("GET", "/api/telemetry")[1]["events"]
+        self.assertEqual(len(stored), 2)
+        self.assertTrue(all(event["project_id"] == first["id"] for event in stored))
+        self.assertEqual(self.request("GET", f"/api/projects/{first['id']}/event-types")[1]["event_types"][0]["type"],
+                         "request")
+        self.assertEqual(self.request("GET", f"/api/projects/{second['id']}/event-types")[1]["event_types"], [])
+
+    def test_batch_limits_https_auth_and_invalid_event_ids(self):
+        self.login()
+        project = self.project()
+        headers = {"Authorization": "Bearer " + project["secret"]}
+        for body in ({}, {"events": []}, {"events": {}}, {"events": [self.batch_event()] * 101}):
+            self.assertEqual(self.request("POST", "/v1/telemetry/batch", body, headers)[0], 400)
+        self.assertEqual(self.request("POST", "/v1/telemetry/batch", {"events": [self.batch_event()]},
+                                      {**headers, "X-Forwarded-Proto": "http"})[0], 403)
+        self.assertEqual(self.request("POST", "/v1/telemetry/batch", {}, {"Authorization": "Bearer wrong"})[0], 401)
+        self.assertEqual(self.request("POST", "/v1/telemetry/batch",
+                                      {"events": [self.batch_event(payload={"large": "x" * MAX_BODY})]}, headers)[0], 413)
+        events = [None, [], {}, self.batch_event(None), self.batch_event("../bad"),
+                  self.batch_event("x" * 101)]
+        result = self.request("POST", "/v1/telemetry/batch", {"events": events}, headers)[1]
+        self.assertEqual([r["status"] for r in result["results"]], [400] * len(events))
+        self.assertEqual(self.request("GET", "/api/telemetry")[1]["events"], [])
+        events = [self.batch_event(str(i)) for i in range(100)]
+        self.assertEqual([r["status"] for r in self.request("POST", "/v1/telemetry/batch",
+                                                         {"events": events}, headers)[1]["results"]], [201] * 100)
+
+    def test_event_ids_deduplicate_across_routes_and_restart(self):
+        self.login()
+        first, second = self.project(), self.project("Second")
+        event = self.batch_event()
+        headers = {"Authorization": "Bearer " + first["secret"]}
+        receipt = self.request("POST", "/v1/telemetry", event, headers)[1]
+        self.server.store = Store(self.path)
+        result = self.request("POST", "/v1/telemetry/batch", {"events": [event, event]}, headers)[1]["results"]
+        self.assertEqual(result, [{**receipt, "status": 201}] * 2)
+        self.assertEqual(self.request("POST", f"/v1/projects/{first['id']}/telemetry", event, headers)[1], receipt)
+        conflict = self.request("POST", "/v1/telemetry/batch",
+                                {"events": [self.batch_event(payload={"different": 1})]}, headers)[1]["results"][0]
+        self.assertEqual(conflict["status"], 409)
+        self.assertEqual(self.request("POST", "/v1/telemetry", self.batch_event(distro_id="different"), headers)[0], 409)
+        self.assertEqual(self.request("POST", "/v1/telemetry", event,
+                                      {"Authorization": "Bearer " + second["secret"]})[0], 201)
+        self.assertEqual(len(self.request("GET", "/api/telemetry")[1]["events"]), 2)
+        catalogue = self.request("GET", f"/api/projects/{first['id']}/event-types")[1]["event_types"]
+        self.assertTrue(all(metric["path"] != "/different" for metric in catalogue[0]["metrics"]))
+        self.request("PATCH", f"/api/projects/{first['id']}", {"allowed_event_types": []})
+        self.assertEqual(self.request("POST", "/v1/telemetry", event, headers)[0], 403)
+
+    def test_batch_database_failure_rolls_back_all_writes(self):
+        self.login()
+        project = self.project()
+        with patch("appmagnifique.server.dashboards.record_metrics",
+                   side_effect=[None, RuntimeError("simulated storage failure")]), patch("logging.exception"):
+            status = self.request("POST", "/v1/telemetry/batch",
+                                  {"events": [self.batch_event("one"), self.batch_event("two")]},
+                                  {"Authorization": "Bearer " + project["secret"]})[0]
+        self.assertEqual(status, 500)
+        self.assertEqual(self.request("GET", "/api/telemetry")[1]["events"], [])
+
+    def test_concurrent_batch_retries_have_one_stored_event(self):
+        self.login()
+        project = self.project()
+        event = self.batch_event("concurrent")
+        headers = {"Authorization": "Bearer " + project["secret"]}
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            responses = list(pool.map(lambda _: self.request("POST", "/v1/telemetry/batch",
+                                                            {"events": [event]}, headers), range(8)))
+        self.assertTrue(all(response[0] == 200 for response in responses))
+        receipts = [response[1]["results"][0] for response in responses]
+        self.assertTrue(all(receipt == receipts[0] for receipt in receipts))
+        self.assertEqual(len(self.request("GET", "/api/telemetry")[1]["events"]), 1)
 
     def test_project_event_allowlist_validation_auth_and_atomic_updates(self):
         self.login()
@@ -518,6 +609,7 @@ class ServerTests(unittest.TestCase):
             self.assertIsNone(row["client_id"])
             self.assertIsNone(row["client_public_key"])
             self.assertIsNone(row["distro_id"])
+            self.assertIsNone(row["event_id"])
             self.assertEqual(db.execute("SELECT allowed_event_types FROM projects WHERE id = 'old'").fetchone()[0], "[]")
             self.assertEqual(dashboards.catalogue(db, "old")["event_types"][0]["metrics"][1]["path"], "/duration")
         Store(old_path)

@@ -1,5 +1,7 @@
 # appmagnifique
 
+Version **0.4.0**. See [CHANGELOG.md](CHANGELOG.md) for release notes.
+
 An open-source, self-hosted telemetry inbox for your services. Manage projects
 through environment variables or the web portal, and inspect incoming events
 in a project-filtered dashboard. No accounts with third-party providers,
@@ -190,6 +192,52 @@ The list allows at most 100 names, each 1–100 characters; duplicates are remov
 These admin requests require a signed-in session and CSRF token. SDK payloads
 are unchanged: configure the project's accepted types to match the event names
 your application sends.
+
+## Batch ingestion and retries
+
+SDK 0.4.0 buffers events by default and sends them to
+`POST /v1/telemetry/batch` using the same HTTPS base URL and bearer secret:
+
+```json
+{
+  "events": [{
+    "event_id": "c3c0dd56-3781-4904-8636-c46e08b858c5",
+    "type": "request.completed",
+    "payload": {"duration_ms": 42},
+    "distro_id": "production",
+    "client_id": "worker-1",
+    "client_public_key": "PUBLIC KEY",
+    "timestamp": "2026-12-30T08:00:00Z"
+  }]
+}
+```
+
+Batches contain 1–100 events and the complete UTF-8 request must fit **256 KiB**.
+The server authenticates once and commits valid events and their metric fields
+in one transaction. HTTP **200** returns ordered per-event results:
+
+```json
+{"results": [{"event_id": "c3c0dd56-3781-4904-8636-c46e08b858c5", "status": 201,
+             "id": 123, "received_at": "2026-12-30T08:00:01+00:00"}]}
+```
+
+Invalid events receive status 400, disallowed event types 403, and conflicting
+IDs 409, with an `error` instead of a receipt. Other valid events are still
+accepted. Invalid batch envelopes return HTTP 400; authentication and HTTPS
+failures reject the entire request. Storage failures roll back the transaction.
+
+Keep the same `event_id` and event contents when retrying after a timeout.
+Deduplication is scoped to the authenticated project: identical retries return
+the original ID and received timestamp without adding telemetry or metrics.
+Reusing an ID with different contents is an error. Current project authorization
+and event settings are checked even for retries.
+
+Both single-event endpoints also support optional `event_id`; older clients
+without it retain their existing behavior. Upgrade the server before SDK 0.4.0.
+Buffered SDK emit acknowledges collection, not server delivery; use explicit
+flush/shutdown and inspect delivery errors. SDKs default to bounded memory
+buffers, with optional disk outboxes for restart recovery. In containers those
+outboxes need their own persistent storage.
 
 Project creation, rename, pause/enable, deletion, and rotation use the existing
 admin session and CSRF protection. Ingestion still requires HTTPS and a matching

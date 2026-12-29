@@ -20,12 +20,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import dashboards
+from . import __version__, dashboards
 from .config import listen_port, load_project_configuration
 from .storage import configure_container_storage
 
 
 MAX_BODY = 256 * 1024
+MAX_BATCH = 100
 SESSION_TTL = 8 * 60 * 60
 STATIC = Path(__file__).with_name("static")
 
@@ -77,6 +78,10 @@ class Store:
             for column in ("client_id", "client_public_key", "distro_id"):
                 if column not in columns:
                     db.execute(f"ALTER TABLE telemetry ADD COLUMN {column} TEXT")
+            if "event_id" not in columns:
+                db.execute("ALTER TABLE telemetry ADD COLUMN event_id TEXT")
+            db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS telemetry_event_id
+                          ON telemetry(project_id, event_id) WHERE event_id IS NOT NULL""")
             project_columns = {row["name"] for row in db.execute("PRAGMA table_info(projects)")}
             if "allowed_event_types" not in project_columns:
                 db.execute("ALTER TABLE projects ADD COLUMN allowed_event_types TEXT NOT NULL DEFAULT '[]'")
@@ -160,7 +165,7 @@ class APIError(Exception):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "appmagnifique"
+    server_version = f"appmagnifique/{__version__}"
 
     def setup(self):
         self.request.settimeout(15)
@@ -342,6 +347,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.login()
         if method == "POST" and path == "/v1/telemetry":
             return self.ingest()
+        if method == "POST" and path == "/v1/telemetry/batch":
+            return self.ingest(batch=True)
         ingest = re.fullmatch(r"/v1/projects/([^/]+)/telemetry", path)
         if method == "POST" and ingest:
             return self.ingest(unquote(ingest[1]))
@@ -520,7 +527,7 @@ class Handler(BaseHTTPRequestHandler):
                 result = {"ok": True}
         self.reply(200, result)
 
-    def ingest(self, project_id=None):
+    def ingest(self, project_id=None, *, batch=False):
         if not self.is_https():
             raise APIError(403, "HTTPS is required for telemetry ingestion. Do not retry over HTTP.")
         authorization = self.headers.get("Authorization", "")
@@ -549,46 +556,80 @@ class Handler(BaseHTTPRequestHandler):
                 raise APIError(401, "Unknown, disabled, or unauthorized project.")
             project_id = project["id"]
             data = self.body()
-            distro_id = data.get("distro_id")
-            if not isinstance(distro_id, str) or not 1 <= len(distro_id.strip()) <= 256:
-                raise APIError(400, "distro_id is required and must be a non-empty string of at most 256 characters.")
-            distro_id = distro_id.strip()
-            event_type = data.get("event_type", data.get("type"))
-            if "type" in data and "event_type" in data and data["type"] != data["event_type"]:
-                raise APIError(400, "type and event_type must match when both are supplied.")
-            payload = data.get("payload")
-            if not isinstance(event_type, str) or not 1 <= len(event_type.strip()) <= 100:
-                raise APIError(400, "Type must contain 1–100 characters.")
-            if not isinstance(payload, dict):
-                raise APIError(400, "Payload must be a JSON object.")
-            metadata = {}
-            for field, limit in (("client_id", 256), ("client_public_key", 16384)):
-                value = data.get(field)
-                if not isinstance(value, str) or not 1 <= len(value.strip()) <= limit:
-                    raise APIError(400, f"{field} must contain 1-{limit} characters.")
-                metadata[field] = value.strip()
-            received = now()
-            occurred = data.get("timestamp")
-            try:
-                timestamp = datetime.fromisoformat(occurred)
-                if timestamp.utcoffset() is None:
-                    raise ValueError()
-                occurred = timestamp.astimezone(timezone.utc).isoformat()
-            except (TypeError, ValueError, OverflowError):
-                raise APIError(400, "Timestamp must be ISO 8601 with a timezone.")
             allowed = json.loads(db.execute("SELECT allowed_event_types FROM projects WHERE id = ?",
                                            (project_id,)).fetchone()["allowed_event_types"])
-            if event_type.strip() not in allowed:
-                raise APIError(403, "Event type is not accepted by this project. Configure allowed_event_types in the project settings.")
-            cursor = db.execute("""
-                INSERT INTO telemetry
-                    (project_id, type, payload, occurred_at, received_at, client_id, client_public_key, distro_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """, (project_id, event_type.strip(), json.dumps(payload, allow_nan=False), occurred, received,
-                  metadata["client_id"], metadata["client_public_key"], distro_id))
-            event_id = cursor.lastrowid
-            dashboards.record_metrics(db, project_id, event_type.strip(), payload)
-        self.reply(201, {"id": event_id, "received_at": received})
+            if not batch:
+                result = self.store_event(db, project_id, allowed, data)
+            else:
+                events = data.get("events")
+                if not isinstance(events, list) or not 1 <= len(events) <= MAX_BATCH:
+                    raise APIError(400, f"events must be an array containing 1–{MAX_BATCH} events.")
+                results = []
+                for event in events:
+                    client_event_id = event.get("event_id") if isinstance(event, dict) else None
+                    try:
+                        receipt = self.store_event(db, project_id, allowed, event, require_id=True)
+                        results.append({**receipt, "event_id": client_event_id, "status": 201})
+                    except APIError as error:
+                        results.append({"event_id": client_event_id, "status": error.status, "error": error.message})
+                result = {"results": results}
+        self.reply(200 if batch else 201, result)
+
+    def store_event(self, db, project_id, allowed, data, *, require_id=False):
+        if not isinstance(data, dict):
+            raise APIError(400, "Each event must be a JSON object.")
+        client_event_id = data.get("event_id")
+        if require_id or "event_id" in data:
+            if not isinstance(client_event_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", client_event_id):
+                raise APIError(400, "event_id must contain 1–100 ASCII letters, digits, underscores, or hyphens.")
+        distro_id = data.get("distro_id")
+        if not isinstance(distro_id, str) or not 1 <= len(distro_id.strip()) <= 256:
+            raise APIError(400, "distro_id is required and must be a non-empty string of at most 256 characters.")
+        event_type = data.get("event_type", data.get("type"))
+        if "type" in data and "event_type" in data and data["type"] != data["event_type"]:
+            raise APIError(400, "type and event_type must match when both are supplied.")
+        payload = data.get("payload")
+        if not isinstance(event_type, str) or not 1 <= len(event_type.strip()) <= 100:
+            raise APIError(400, "Type must contain 1–100 characters.")
+        if not isinstance(payload, dict):
+            raise APIError(400, "Payload must be a JSON object.")
+        metadata = {}
+        for field, limit in (("client_id", 256), ("client_public_key", 16384)):
+            value = data.get(field)
+            if not isinstance(value, str) or not 1 <= len(value.strip()) <= limit:
+                raise APIError(400, f"{field} must contain 1-{limit} characters.")
+            metadata[field] = value.strip()
+        try:
+            timestamp = datetime.fromisoformat(data.get("timestamp"))
+            if timestamp.utcoffset() is None:
+                raise ValueError()
+            occurred = timestamp.astimezone(timezone.utc).isoformat()
+        except (TypeError, ValueError, OverflowError):
+            raise APIError(400, "Timestamp must be ISO 8601 with a timezone.")
+        values = (event_type.strip(), json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False),
+                  occurred, metadata["client_id"], metadata["client_public_key"], distro_id.strip())
+        if event_type.strip() not in allowed:
+            raise APIError(403, "Event type is not accepted by this project. Configure allowed_event_types in the project settings.")
+        if client_event_id is not None:
+            existing = db.execute("""SELECT id, received_at, type, payload, occurred_at,
+                                     client_id, client_public_key, distro_id FROM telemetry
+                                     WHERE project_id = ? AND event_id = ?""",
+                                  (project_id, client_event_id)).fetchone()
+            if existing:
+                saved = tuple(existing[key] for key in
+                              ("type", "payload", "occurred_at", "client_id", "client_public_key", "distro_id"))
+                if saved != values:
+                    raise APIError(409, "event_id is already used by a different event in this project.")
+                return {"id": existing["id"], "received_at": existing["received_at"], "event_id": client_event_id}
+        received = now()
+        cursor = db.execute("""INSERT INTO telemetry
+            (project_id, event_id, received_at, type, payload, occurred_at, client_id, client_public_key, distro_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""", (project_id, client_event_id, received, *values))
+        dashboards.record_metrics(db, project_id, event_type.strip(), payload)
+        receipt = {"id": cursor.lastrowid, "received_at": received}
+        if client_event_id is not None:
+            receipt["event_id"] = client_event_id
+        return receipt
 
     def telemetry(self, query):
         clauses, params = [], []
