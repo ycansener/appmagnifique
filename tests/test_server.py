@@ -359,6 +359,7 @@ class ServerTests(unittest.TestCase):
             ("/dashboards", b'id="dashboards-page"'),
             ("/events", b'id="events-page"'),
             ("/app.js", b"loadEvents"),
+            ("/theme.js", b"appmagnifique.theme"),
             ("/style.css", b":root"),
         ):
             status, body, headers = self.request("GET", path)
@@ -376,7 +377,7 @@ class ServerTests(unittest.TestCase):
             healthcheck()
 
     def test_branding_assets_are_public_and_have_browser_mime_types(self):
-        for path in ("/favicon.svg", "/logo.svg", "/icon.svg"):
+        for path in ("/favicon.svg", "/logo.svg", "/logo-dark.svg", "/icon.svg"):
             status, body, headers = self.request("GET", path)
             self.assertEqual(status, 200)
             self.assertEqual(headers["Content-Type"], "image/svg+xml; charset=utf-8")

@@ -96,7 +96,7 @@ const ChartRenderer = (() => {
     for (let index = 0; index <= 4; index++) {
       const value = (minimum / magnitude + (maximum / magnitude - minimum / magnitude) * index / 4) * magnitude;
       const position = y(value);
-      svg.append(svgNode("line", { x1: left, x2: left + width, y1: position, y2: position, stroke: "#dce6e7" }),
+      svg.append(svgNode("line", { x1: left, x2: left + width, y1: position, y2: position, stroke: "var(--line)" }),
         svgNode("text", { x: left - 8, y: position + 4, "text-anchor": "end", class: "chart-label" }, format(value)));
     }
     const times = points.map((point) => Date.parse(point.label));

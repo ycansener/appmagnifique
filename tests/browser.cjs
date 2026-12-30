@@ -112,6 +112,24 @@ async function main() {
     assert.ok(requestedPaths.includes("/vendor/adminlte.min.css"));
     assert.ok(requestedPaths.includes("/vendor/adminlte.min.js"));
     await expectPage("projects");
+    const palette = () => page.evaluate(() => ({
+      body: getComputedStyle(document.body).backgroundColor,
+      card: getComputedStyle(document.querySelector("#projects-page .card")).backgroundColor,
+      input: getComputedStyle(document.querySelector("#projects textarea")).backgroundColor,
+      heading: getComputedStyle(document.querySelector("#page-title")).color,
+    }));
+    const lightPalette = await palette();
+    const themeToggle = page.getByRole("button", { name: "Dark theme", exact: true });
+    await themeToggle.click();
+    assert.equal(await themeToggle.getAttribute("aria-pressed"), "true");
+    const darkPalette = await palette();
+    for (const component of ["body", "card", "input", "heading"]) {
+      assert.notEqual(darkPalette[component], lightPalette[component], `${component} should use the selected palette`);
+    }
+    await page.reload();
+    await expectPage("projects");
+    assert.equal(await page.locator("html").getAttribute("data-bs-theme"), "dark");
+    assert.equal(await themeToggle.getAttribute("aria-pressed"), "true");
     const expectLayout = async () => {
       await page.waitForFunction(() => {
         const bounds = (selector) => document.querySelector(selector).getBoundingClientRect();
@@ -168,6 +186,9 @@ async function main() {
     await page.waitForFunction(() => document.querySelector("#app-sidebar").getBoundingClientRect().width < 90);
     await expectLayout();
     assert.equal(await page.locator("#sidebar-toggle").getAttribute("aria-expanded"), "false");
+    await themeToggle.click();
+    assert.equal(await page.locator("html").getAttribute("data-bs-theme"), "light");
+    await themeToggle.click();
     await page.getByRole("button", { name: "Sign out", exact: true }).click();
     await page.locator("#login").waitFor({ state: "visible" });
     await page.getByLabel("Admin password").fill(password);
@@ -244,6 +265,7 @@ async function main() {
     for (const chartType of ["bar", "line", "area", "pie", "table", "stat"]) {
       console.log(`Checking ${chartType} dashboard panel.`);
       await page.getByRole("button", { name: "Add graph", exact: true }).click();
+      assert.equal(await page.locator("#panel-dialog").evaluate((dialog) => getComputedStyle(dialog).backgroundColor), darkPalette.card);
       await page.getByLabel("Graph project", { exact: true }).selectOption({ label: "Browser project" });
       await page.waitForFunction(() => !document.getElementById("save-panel").disabled);
       await page.getByLabel("Graph title").fill(`${chartType} duration`);
@@ -265,6 +287,22 @@ async function main() {
     await page.waitForFunction(() => document.querySelectorAll(".graph-note").length === 6);
     assert.equal(await page.locator(".graph-panel").count(), 6);
     assert.equal(await page.locator(".chart-stat").textContent(), "63");
+    const chartPalette = () => page.evaluate(() => ({
+      table: getComputedStyle(document.querySelector(".chart-table th")).backgroundColor,
+      grid: getComputedStyle(document.querySelector(".chart-svg line")).stroke,
+      label: getComputedStyle(document.querySelector(".chart-label")).fill,
+    }));
+    const darkCharts = await chartPalette();
+    assert.equal(darkCharts.table, darkPalette.card);
+    await themeToggle.click();
+    assert.equal(await themeToggle.getAttribute("aria-pressed"), "false");
+    assert.equal(await page.locator("#page-title").evaluate((heading) => getComputedStyle(heading).color), lightPalette.heading);
+    const lightCharts = await chartPalette();
+    for (const component of ["table", "grid", "label"]) assert.notEqual(darkCharts[component], lightCharts[component]);
+    await page.reload();
+    await page.waitForFunction(() => document.querySelectorAll(".graph-note").length === 6);
+    assert.equal(await page.locator("html").getAttribute("data-bs-theme"), "light");
+    await themeToggle.click();
     const lineCard = page.locator(".graph-panel").filter({ has: page.getByRole("heading", { name: "line duration", exact: true }) });
     assert.ok((await lineCard.locator(".graph-note").textContent()).includes("1 missing/invalid"));
     assert.equal(await lineCard.locator("svg title").first().textContent(), "All events: 10.5");
@@ -376,6 +414,30 @@ async function main() {
     assert.equal(await page.locator("#type-filter").inputValue(), "browser.event");
     await page.getByRole("button", { name: "Sign out", exact: true }).click();
     await page.locator("#login").waitFor({ state: "visible" });
+    assert.equal(await page.locator("html").getAttribute("data-bs-theme"), "dark");
+    assert.equal(await page.locator(".brand-logo").getAttribute("src"), "/logo-dark.svg");
+    const isolated = await browser.newContext({ ignoreHTTPSErrors: true });
+    try {
+      await isolated.addInitScript(() => {
+        for (const method of ["getItem", "setItem"]) {
+          const original = Storage.prototype[method];
+          Storage.prototype[method] = function (key, ...args) {
+            if (key === "appmagnifique.theme") throw new DOMException("Preference storage disabled", "SecurityError");
+            return original.call(this, key, ...args);
+          };
+        }
+      });
+      const noStorage = await isolated.newPage();
+      noStorage.on("pageerror", (error) => errors.push(error.message));
+      await noStorage.goto(base);
+      assert.equal(await noStorage.locator("html").getAttribute("data-bs-theme"), "light");
+      await noStorage.getByLabel("Admin password").fill(password);
+      await noStorage.getByRole("button", { name: "Sign in", exact: true }).click();
+      await noStorage.getByRole("button", { name: "Dark theme", exact: true }).click();
+      assert.equal(await noStorage.locator("html").getAttribute("data-bs-theme"), "dark");
+      await noStorage.getByRole("button", { name: "Dark theme", exact: true }).click();
+      assert.equal(await noStorage.locator("html").getAttribute("data-bs-theme"), "light");
+    } finally { await isolated.close(); }
     assert.deepEqual(errors, []);
     assert.deepEqual(externalRequests, []);
   } catch (error) {

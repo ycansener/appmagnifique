@@ -338,8 +338,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, (STATIC / "vendor" / file).read_bytes(), content_type=content_type)
         if method == "GET" and path in (
                 "/", "/projects", "/dashboards", "/events",
-                "/app.js", "/dashboards.js", "/charts.js", "/style.css",
-                "/favicon.svg", "/icon.svg", "/logo.svg", "/site.webmanifest"):
+                "/app.js", "/dashboards.js", "/charts.js", "/theme.js", "/style.css",
+                "/favicon.svg", "/icon.svg", "/logo.svg", "/logo-dark.svg", "/site.webmanifest"):
             file, content_type = {
                 "/": ("index.html", "text/html"),
                 "/projects": ("index.html", "text/html"),
@@ -348,10 +348,12 @@ class Handler(BaseHTTPRequestHandler):
                 "/app.js": ("app.js", "text/javascript"),
                 "/dashboards.js": ("dashboards.js", "text/javascript"),
                 "/charts.js": ("charts.js", "text/javascript"),
+                "/theme.js": ("theme.js", "text/javascript"),
                 "/style.css": ("style.css", "text/css"),
                 "/favicon.svg": ("favicon.svg", "image/svg+xml"),
                 "/icon.svg": ("icon.svg", "image/svg+xml"),
                 "/logo.svg": ("logo.svg", "image/svg+xml"),
+                "/logo-dark.svg": ("logo-dark.svg", "image/svg+xml"),
                 "/site.webmanifest": ("site.webmanifest", "application/manifest+json"),
             }[path]
             return self.reply(200, (STATIC / file).read_bytes(), content_type=content_type)

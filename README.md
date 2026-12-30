@@ -57,6 +57,10 @@ under `appmagnifique/static/vendor`; no CDN, external fonts, or runtime Node.js
 installation is required. To regenerate the pinned assets during development,
 run `npm ci` followed by `npm run vendor`.
 
+Use **Dark theme** above Sign out in the sidebar to switch between light and
+dark appearances. The choice is saved in this browser and applies across portal
+pages and sign-in; light is the default.
+
 ## Docker
 
 Copy `.env.example` to `.env`, set a strong admin password and project list, then run:

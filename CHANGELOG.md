@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add a persistent sidebar dark-theme toggle, restoring the browser preference
+  before styles load and applying themed colors to forms, charts, tables,
+  dialogs, event payloads, and sign-in branding.
+
 - Remove the top navigation header and move Sign out into the sidebar,
   keeping Refresh in the content page.
   Keep an always-accessible desktop collapse button in an icon-only sidebar
