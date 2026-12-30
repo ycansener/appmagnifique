@@ -16,29 +16,20 @@
   <script src="/app.js" defer></script>
   <script src="/dashboards.js" defer></script>
 </head>
-<body class="layout-fixed sidebar-expand-lg bg-body-tertiary auth-screen">
+<body class="layout-fixed sidebar-expand-lg sidebar-mini sidebar-without-hover bg-body-tertiary auth-screen">
   <div class="app-wrapper">
-  <header class="app-header navbar navbar-expand bg-body shadow-sm">
-    <div class="container-fluid">
-      <div class="header-brand">
-        <button id="sidebar-toggle" class="btn btn-link nav-link" data-lte-toggle="sidebar" aria-label="Toggle navigation" title="Collapse or expand sidebar" aria-controls="app-sidebar" aria-expanded="false" hidden><i class="bi bi-list" aria-hidden="true"></i></button>
-        <a href="/" class="brand"><img class="brand-logo" src="/logo.svg" alt="appmagnifique" width="205" height="40"><span>Telemetry, under your control.</span></a>
-      </div>
-      <button id="logout" class="btn btn-outline-secondary btn-sm" hidden><i class="bi bi-box-arrow-right" aria-hidden="true"></i> Sign out</button>
-    </div>
-  </header>
   <aside id="app-sidebar" class="app-sidebar bg-dark shadow" data-bs-theme="dark" data-enable-persistence="true" hidden>
     <div class="sidebar-brand">
       <a href="/" class="brand-link"><img src="/icon.svg" width="30" height="30" alt=""><span class="brand-text fw-semibold">magnifique</span></a>
-      <button class="btn btn-link text-white d-lg-none" data-lte-toggle="sidebar" aria-label="Close navigation" aria-controls="app-sidebar"><i class="bi bi-x-lg" aria-hidden="true"></i></button>
+      <button id="sidebar-toggle" class="btn btn-outline-light" data-lte-toggle="sidebar" aria-label="Toggle navigation" title="Collapse or expand sidebar" aria-controls="app-sidebar" aria-expanded="false" hidden><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
     </div>
     <div class="sidebar-wrapper">
       <p class="nav-header">WORKSPACE</p>
       <nav id="portal-nav" aria-label="Portal pages">
         <ul class="nav sidebar-menu flex-column">
-          <li class="nav-item"><a class="nav-link" href="/projects"><i class="nav-icon bi bi-grid" aria-hidden="true"></i><p>Projects</p></a></li>
-          <li class="nav-item"><a class="nav-link" href="/dashboards"><i class="nav-icon bi bi-speedometer2" aria-hidden="true"></i><p>Dashboards</p></a></li>
-          <li class="nav-item"><a class="nav-link" href="/events"><i class="nav-icon bi bi-activity" aria-hidden="true"></i><p>Events</p></a></li>
+          <li class="nav-item"><a class="nav-link" href="/projects" aria-label="Projects" title="Projects"><i class="nav-icon bi bi-grid" aria-hidden="true"></i><p>Projects</p></a></li>
+          <li class="nav-item"><a class="nav-link" href="/dashboards" aria-label="Dashboards" title="Dashboards"><i class="nav-icon bi bi-speedometer2" aria-hidden="true"></i><p>Dashboards</p></a></li>
+          <li class="nav-item"><a class="nav-link" href="/events" aria-label="Events" title="Events"><i class="nav-icon bi bi-activity" aria-hidden="true"></i><p>Events</p></a></li>
         </ul>
       </nav>
       <section id="dashboard-explorer" class="dashboard-sidebar" aria-label="Dashboard explorer" hidden>
@@ -55,10 +46,15 @@
         </details>
       </section>
     </div>
+    <div class="sidebar-actions">
+      <button id="logout" class="btn btn-outline-light" aria-label="Sign out" title="Sign out" hidden><i class="bi bi-box-arrow-right" aria-hidden="true"></i><span class="sidebar-label">Sign out</span></button>
+    </div>
   </aside>
   <main class="app-main">
+    <button id="sidebar-open" class="btn btn-outline-secondary sidebar-open-button" data-lte-toggle="sidebar" aria-label="Open navigation" aria-controls="app-sidebar" aria-expanded="false" hidden><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/></svg> Menu</button>
     <p id="message" class="alert alert-warning" role="status" hidden></p>
     <section id="login" class="login card panel shadow-sm">
+      <a href="/" class="brand"><img class="brand-logo" src="/logo.svg" alt="appmagnifique" width="205" height="40"></a>
       <p class="eyebrow">YOUR TELEMETRY HOME</p>
       <h1>Welcome back.</h1><p>Manage your projects. Understand what’s happening.</p>
       <form id="login-form"><label>Admin password<input name="password" type="password" autocomplete="current-password" required></label><button class="primary">Sign in</button></form>

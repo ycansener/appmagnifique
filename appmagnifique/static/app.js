@@ -23,6 +23,7 @@ function showLogin() {
   $("login").hidden = false;
   $("app-sidebar").hidden = true;
   $("sidebar-toggle").hidden = true;
+  $("sidebar-open").hidden = true;
   $("dashboard-explorer").hidden = true;
   document.body.classList.add("auth-screen");
   document.body.classList.remove("sidebar-open", "sidebar-collapse");
@@ -241,6 +242,7 @@ async function showPortal() {
   $("logout").hidden = false;
   $("app-sidebar").hidden = false;
   $("sidebar-toggle").hidden = false;
+  $("sidebar-open").hidden = false;
   $("dashboard-explorer").hidden = portalPage !== "dashboards";
   document.body.classList.remove("auth-screen");
   adminlte.PushMenu.getOrCreateInstance($("app-sidebar")).init();
@@ -297,4 +299,5 @@ window.addEventListener("pagehide", () => {
   $("logout").hidden = true;
   $("app-sidebar").hidden = true;
   $("sidebar-toggle").hidden = true;
+  $("sidebar-open").hidden = true;
 });

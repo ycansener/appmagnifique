@@ -112,50 +112,73 @@ async function main() {
     assert.ok(requestedPaths.includes("/vendor/adminlte.min.css"));
     assert.ok(requestedPaths.includes("/vendor/adminlte.min.js"));
     await expectPage("projects");
-    const expectLayout = async (desktop) => {
-      await page.waitForFunction((desktop) => {
+    const expectLayout = async () => {
+      await page.waitForFunction(() => {
         const bounds = (selector) => document.querySelector(selector).getBoundingClientRect();
-        const header = bounds(".app-header"), main = bounds(".app-main");
-        const sidebar = bounds("#app-sidebar"), brand = bounds(".sidebar-brand");
-        return Math.abs(header.left - main.left) < 1
-          && Math.abs(header.bottom - main.top) < 1
-          && Math.abs(header.height - brand.height) < 1
-          && (!desktop || Math.abs(sidebar.right - main.left) < 1);
-      }, desktop);
+        const main = bounds(".app-main"), sidebar = bounds("#app-sidebar");
+        const desktop = matchMedia("(min-width:992px)").matches;
+        const logout = bounds("#logout"), refresh = bounds("#refresh");
+        return Math.abs(main.top) < 1
+          && main.right <= innerWidth + 1
+          && refresh.right <= main.right
+          && document.documentElement.scrollWidth <= innerWidth
+          && (!desktop || (Math.abs(sidebar.right - main.left) < 1
+            && logout.left >= sidebar.left && logout.right <= sidebar.right));
+      });
       assert.ok(await page.evaluate(() => {
-        const title = document.querySelector("#page-title").getBoundingClientRect();
+        const main = document.querySelector(".app-main").getBoundingClientRect();
         const metrics = document.querySelector(".metrics").getBoundingClientRect();
         const link = document.querySelector("#portal-nav .active");
-        return Math.abs(title.left - metrics.left) < 1
+        return Math.abs(metrics.left - main.left - parseFloat(getComputedStyle(document.querySelector(".app-main")).paddingLeft)) < 1
           && getComputedStyle(link.querySelector("p")).color === getComputedStyle(link).color;
-      }), "Page title must align with content and sidebar labels must inherit navigation contrast");
+      }), "Content must use main padding and sidebar labels must inherit navigation contrast");
+      assert.equal(await page.locator(".app-header").count(), 0);
+      assert.equal(await page.locator("#portal #refresh").count(), 1);
+      const toggle = page.locator(await page.evaluate(() => innerWidth >= 992 ? "#sidebar-toggle" : "#sidebar-open"));
+      assert.ok(await toggle.isVisible());
+      assert.ok(await toggle.evaluate((button) => {
+        const box = button.getBoundingClientRect();
+        return box.width >= 44 && box.height >= 44
+          && button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+      }), "Navigation toggle must be visible, unobstructed, and large enough to tap");
     };
-    await expectLayout(true);
+    await expectLayout();
+    assert.equal(await page.locator("#app-sidebar #logout").count(), 1);
     assert.ok(!requestedPaths.includes("/api/telemetry"));
     assert.ok(!requestedPaths.includes("/api/dashboards"));
     await page.setViewportSize({ width: 320, height: 700 });
-    await expectLayout(false);
-    await page.getByRole("button", { name: "Toggle navigation", exact: true }).click();
+    await expectLayout();
+    await page.getByRole("button", { name: "Open navigation", exact: true }).click();
     await page.waitForFunction(() => document.body.classList.contains("sidebar-open"));
-    assert.ok(await page.evaluate(() => [...document.querySelectorAll("#portal-nav a")].every((link) => {
+    await page.waitForFunction(() => [...document.querySelectorAll("#portal-nav a")].every((link) => {
       const bounds = link.getBoundingClientRect();
       return bounds.width > 0 && bounds.left >= 0 && bounds.right <= innerWidth;
-    })));
-    await page.getByRole("button", { name: "Close navigation", exact: true }).click();
+    }));
+    await page.getByRole("button", { name: "Toggle navigation", exact: true }).click();
     await page.setViewportSize({ width: 1280, height: 720 });
-    await expectLayout(true);
+    await page.waitForFunction(() => !document.body.classList.contains("sidebar-collapse"));
+    await expectLayout();
     await page.getByRole("button", { name: "Toggle navigation", exact: true }).click();
     await page.waitForFunction(() => document.body.classList.contains("sidebar-collapse"));
-    await expectLayout(false);
-    await page.waitForFunction(() => document.querySelector(".app-main").getBoundingClientRect().left < 1);
+    await page.waitForFunction(() => document.querySelector("#app-sidebar").getBoundingClientRect().width < 90);
+    await expectLayout();
     assert.equal(await page.locator("#sidebar-toggle").getAttribute("aria-expanded"), "false");
     await page.reload();
     await expectPage("projects");
-    await page.waitForFunction(() => document.querySelector(".app-main").getBoundingClientRect().left < 1);
+    await page.waitForFunction(() => document.querySelector("#app-sidebar").getBoundingClientRect().width < 90);
+    await expectLayout();
     assert.equal(await page.locator("#sidebar-toggle").getAttribute("aria-expanded"), "false");
+    await page.getByRole("button", { name: "Sign out", exact: true }).click();
+    await page.locator("#login").waitFor({ state: "visible" });
+    await page.getByLabel("Admin password").fill(password);
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+    await expectPage("projects");
+    await page.waitForFunction(() => document.querySelector("#app-sidebar").getBoundingClientRect().width < 90);
+    await expectLayout();
     await page.getByRole("button", { name: "Toggle navigation", exact: true }).click();
     await page.waitForFunction(() => !document.body.classList.contains("sidebar-collapse"));
-    await expectLayout(true);
+    await page.waitForFunction(() => document.querySelector("#app-sidebar").getBoundingClientRect().width > 200);
+    await expectLayout();
     assert.equal(await page.locator("#sidebar-toggle").getAttribute("aria-expanded"), "true");
     assert.equal(await page.locator("#project-form").isVisible(), false);
     assert.equal(await page.getByRole("button", { name: "Rotate secret", exact: true }).count(), 0);

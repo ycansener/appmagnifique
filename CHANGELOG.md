@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Remove the top navigation header and move Sign out into the sidebar,
+  keeping Refresh in the content page.
+  Keep an always-accessible desktop collapse button in an icon-only sidebar
+  and provide a separate mobile Menu button, without relying on icon fonts.
+
 - Align sidebar and header heights and page headings with the main content.
   Improve sidebar text contrast and toggle sizing, and remember desktop sidebar
   collapse preferences across page loads.
