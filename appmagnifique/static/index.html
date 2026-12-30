@@ -111,8 +111,8 @@
         <label>Graph title<input name="title" maxlength="100" required></label>
         <label>Graph type<select name="chart_type" aria-label="Graph type"><option value="bar">Bar chart</option><option value="line">Line chart</option><option value="area">Area chart</option><option value="pie">Pie chart</option><option value="table">Table</option><option value="stat">Single value</option></select></label>
         <label>Graph project<select id="graph-project" name="project_id" aria-label="Graph project" required></select></label>
-        <label>Graph event type<select id="graph-event-type" name="event_type" aria-label="Graph event type" required></select></label>
-        <label>Graph metric<select id="graph-metric" name="metric" aria-label="Graph metric" required></select></label>
+        <label>Graph event type<select id="graph-event-type" name="event_type" aria-label="Graph event type" aria-describedby="graph-event-help" required></select></label>
+        <label>Graph metric<select id="graph-metric" name="metric" aria-label="Graph metric" aria-describedby="graph-event-help" required></select></label>
         <label>Calculation<select name="aggregation" aria-label="Calculation"><option value="raw">Raw values</option><option value="count">Count non-null values</option><option value="sum">Sum</option><option value="avg">Average</option><option value="min">Minimum</option><option value="max">Maximum</option><option value="latest">Latest value</option></select></label>
         <label>Group by<select id="graph-group-by" name="group_by" aria-label="Group by"><option value="time">Time</option><option value="client">Client ID</option><option value="metric">Another metric</option><option value="all">All events</option></select></label>
         <label>Grouping metric<select id="graph-group-metric" name="group_metric" aria-label="Grouping metric"></select></label>
@@ -121,6 +121,7 @@
         <label>Panel width<select name="width" aria-label="Panel width"><option value="half">Half page</option><option value="full">Full page</option></select></label>
         <label>Graph color<input name="color" type="color" value="#086f68"></label>
       </div>
+      <p id="graph-event-help" class="muted"></p>
       <label class="formula-label">Arithmetic formula (optional)<input name="formula" maxlength="500" placeholder='e.g. value / 1000 or metric("/errors") / metric("/requests") * 100'></label>
       <p class="muted">Use <code>value</code> for the selected metric or <code>metric("/path")</code> for another metric. Formulas run per event before aggregation. Missing fields and invalid arithmetic are skipped, not treated as zero.</p>
       <div class="dialog-actions"><button id="save-panel" class="primary" data-icon="check-lg" disabled>Save graph</button></div>

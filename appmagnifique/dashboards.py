@@ -83,6 +83,8 @@ def initialize(db):
         );
         CREATE INDEX IF NOT EXISTS telemetry_chart_query
             ON telemetry(project_id, type, occurred_at, id);
+        CREATE INDEX IF NOT EXISTS telemetry_all_events_chart_query
+            ON telemetry(project_id, occurred_at, id);
     """)
     if "folder_id" not in {row["name"] for row in db.execute("PRAGMA table_info(dashboards)")}:
         db.execute("ALTER TABLE dashboards ADD COLUMN folder_id TEXT REFERENCES dashboard_folders(id) ON DELETE SET NULL")
@@ -173,6 +175,10 @@ def catalogue(db, project_id):
         result[row["type"]] = {}
     for row in db.execute("SELECT event_type, path, kind FROM metric_catalogue WHERE project_id = ? ORDER BY event_type, path, kind", (project_id,)):
         result.setdefault(row["event_type"], {}).setdefault(row["path"], []).append(row["kind"])
+    if result:
+        common = set.intersection(*(set(fields) for fields in result.values()))
+        result["*"] = {path: sorted({kind for fields in result.values() for kind in fields[path]})
+                       for path in sorted(common)}
     return {"event_types": [
         {"type": event_type, "metrics": [{"path": "$events", "kinds": ["number"], "numeric": True},
                                        *[{"path": path, "kinds": kinds, "numeric": "number" in kinds}
@@ -213,12 +219,18 @@ def validate_panel(db, data):
         raise DashboardError(400, "Choose an event type received by this project.")
     available = {field["path"]: field for field in fields}
     if not isinstance(config["metric"], str) or config["metric"] not in available:
+        if config["event_type"] == "*":
+            raise DashboardError(400, "Choose a field shared by all event types, or Event count ($events).")
         raise DashboardError(400, "Choose an available metric.")
     tree, references = parse_formula(config["formula"])
     if any(path not in available for path in references):
+        if config["event_type"] == "*":
+            raise DashboardError(400, "Formula fields must be shared by all event types.")
         raise DashboardError(400, "Formula references an unknown metric.")
     if config["group_by"] == "metric":
         if not isinstance(config["group_metric"], str) or config["group_metric"] not in available:
+            if config["event_type"] == "*":
+                raise DashboardError(400, "Choose a grouping field shared by all event types.")
             raise DashboardError(400, "Choose an available grouping metric.")
     elif not isinstance(config["group_metric"], str):
         raise DashboardError(400, "Grouping metric must be a string.")
@@ -376,15 +388,23 @@ def query_panel(db, dashboard_id, panel_id, current_time=None):
     if not row:
         raise DashboardError(404, "Panel not found.")
     config = json.loads(row["config"])
+    if config["event_type"] == "*":
+        # Validate common fields against the same snapshot used for the event query.
+        if not db.in_transaction:
+            db.execute("BEGIN")
+        config = validate_panel(db, config)
     tree, _ = parse_formula(config["formula"])
     current_time = current_time or datetime.now(timezone.utc)
-    params = [config["project_id"], config["event_type"]]
-    where = ""
+    params = [config["project_id"]]
+    where = "project_id = ?"
+    if config["event_type"] != "*":
+        where += " AND type = ?"
+        params.append(config["event_type"])
     if config["time_range"]:
-        where = " AND occurred_at >= ? AND occurred_at <= ?"
+        where += " AND occurred_at >= ? AND occurred_at <= ?"
         params += [(current_time - timedelta(seconds=config["time_range"])).isoformat(), current_time.isoformat()]
     rows = db.execute(f"""SELECT id, payload, occurred_at, client_id FROM telemetry
-        WHERE project_id = ? AND type = ? {where} ORDER BY occurred_at, id LIMIT ?""",
+        WHERE {where} ORDER BY occurred_at, id LIMIT ?""",
                       [*params, MAX_QUERY_EVENTS + 1])
     groups, points = {}, []
     scanned, skipped = 0, 0

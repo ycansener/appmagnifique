@@ -165,7 +165,8 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(self.ingest(first, secret_only=True)[0], 403)
         self.assertEqual(self.ingest(second)[0], 201)
         self.assertEqual(len(self.request("GET", "/api/telemetry")[1]["events"]), 6)
-        self.assertEqual(len(self.request("GET", f"/api/projects/{first['id']}/event-types")[1]["event_types"]), 1)
+        self.assertEqual({item["type"] for item in self.request(
+            "GET", f"/api/projects/{first['id']}/event-types")[1]["event_types"]}, {"request", "*"})
 
     def batch_event(self, event_id="batch-1", **changes):
         return {"event_id": event_id, "type": "request", "payload": {"duration": 42},
@@ -991,6 +992,96 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(result["skipped"], 2)
         panel = self.graph(page, project, formula='(metric("/duration") + 5) * 2 - 10', aggregation="raw")
         self.assertEqual([point["value"] for point in self.graph_data(page, panel)[1]["points"]], [40, 60, 80, 20])
+
+    def test_all_event_graphs_common_catalogue_counts_and_project_isolation(self):
+        self.login()
+        project, other = self.project(), self.project("Other")
+        for event_type, payload, hour in (
+                ("request", {"duration": 10, "status": "ok", "shared": 2, "request_only": 7}, 8),
+                ("request", {"request_only": 8}, 8),
+                ("other", {"duration": 20, "status": "bad", "shared": "mixed", "other_only": 9}, 9)):
+            self.assertEqual(self.ingest(project, {"type": event_type, "payload": payload,
+                "timestamp": f"2026-12-27T{hour:02}:00:00Z"})[0], 201)
+        self.ingest(other, {"type": "event", "payload": {}})
+        types = self.request("GET", f"/api/projects/{project['id']}/event-types")[1]["event_types"]
+        common = {field["path"]: field for field in next(item for item in types if item["type"] == "*")["metrics"]}
+        self.assertEqual(set(common), {"$events", "/duration", "/status", "/shared"})
+        self.assertEqual(common["/shared"]["kinds"], ["number", "string"])
+        self.assertTrue(common["/shared"]["numeric"])
+        page = self.dashboard()
+        for aggregation in ("count", "sum"):
+            counter = self.graph(page, project, event_type="*", metric="$events", aggregation=aggregation)
+            result = self.graph_data(page, counter)
+            self.assertEqual(result[0], 200)
+            self.assertEqual(result[1], {"points": [{"label": "All events", "value": 3}], "scanned": 3, "skipped": 0})
+        panel = self.graph(page, project, event_type="*", formula='value + metric("/duration")')
+        self.assertEqual(self.graph_data(page, panel)[1],
+                         {"points": [{"label": "All events", "value": 60}], "scanned": 3, "skipped": 1})
+        grouped = self.graph(page, project, event_type="*", group_by="metric", group_metric="/status")
+        self.assertEqual(self.graph_data(page, grouped)[1]["points"],
+                         [{"label": "ok", "value": 10}, {"label": "bad", "value": 20}])
+        recent = self.graph(page, project, event_type="*", metric="$events", aggregation="count",
+                            time_range=3600, group_by="client")
+        with self.store.connect() as db:
+            result = dashboards.query_panel(db, page["id"], recent["id"],
+                                             current_time=datetime.fromisoformat("2026-12-27T09:30:00+00:00"))
+        self.assertEqual(result, {"points": [{"label": "client-123", "value": 1}], "scanned": 1, "skipped": 0})
+        self.server.store = Store(self.path)
+        self.assertEqual(self.graph_data(page, counter)[1]["points"][0]["value"], 3)
+        with patch.object(dashboards, "MAX_QUERY_EVENTS", 1):
+            self.assertEqual(self.graph_data(page, counter)[0], 422)
+
+    def test_all_event_graphs_enforce_common_fields_and_recheck_new_types(self):
+        self.login()
+        project = self.project()
+        self.ingest(project, {"type": "request", "payload": {"duration": 10, "request_only": 1}})
+        self.ingest(project, {"type": "other", "payload": {"duration": 20, "other_only": 2}})
+        page = self.dashboard()
+        common = self.graph(page, project, event_type="*")
+        formula = self.graph(page, project, event_type="*", metric="$events", formula='metric("/duration")')
+        grouped = self.graph(page, project, event_type="*", metric="$events", group_by="metric", group_metric="/duration")
+        counter = self.graph(page, project, event_type="*", metric="$events", aggregation="count")
+        path = f"/api/dashboards/{page['id']}/panels/{counter['id']}"
+        for update in ({"metric": "/request_only"}, {"formula": 'metric("/other_only")'},
+                       {"group_by": "metric", "group_metric": "/request_only"}):
+            status, error, _ = self.request("PATCH", path, update)
+            self.assertEqual(status, 400, error)
+            self.assertIn("shared by all event types", error["error"])
+        specific = self.graph(page, project, metric="/request_only")
+        self.assertEqual(self.request("PATCH", f"/api/dashboards/{page['id']}/panels/{specific['id']}",
+                                      {"event_type": "*"})[0], 400)
+        self.assertEqual(self.graph_data(page, counter)[1]["points"][0]["value"], 2)
+        self.ingest(project, {"type": "event", "payload": {}})
+        for panel in (common, formula, grouped):
+            self.assertEqual(self.graph_data(page, panel)[0], 400)
+        result = self.graph_data(page, counter)
+        self.assertEqual(result[0], 200)
+        self.assertEqual(result[1], {"points": [{"label": "All events", "value": 3}], "scanned": 3, "skipped": 0})
+        types = self.request("GET", f"/api/projects/{project['id']}/event-types")[1]["event_types"]
+        self.assertEqual(next(item for item in types if item["type"] == "*")["metrics"],
+                         [{"path": "$events", "kinds": ["number"], "numeric": True}])
+        self.assertEqual(self.graph_data(page, specific)[1]["points"][0]["value"], 1)
+
+    def test_all_event_graphs_validate_and_query_the_same_snapshot(self):
+        self.login()
+        project = self.project()
+        self.ingest(project, {"type": "request", "payload": {"duration": 10}})
+        page = self.dashboard()
+        panel = self.graph(page, project, event_type="*")
+        parse_formula = dashboards.parse_formula
+        ingested = False
+
+        def ingest_during_validation(expression):
+            nonlocal ingested
+            if not ingested:
+                ingested = True
+                self.assertEqual(self.ingest(project, {"type": "other", "payload": {}})[0], 201)
+            return parse_formula(expression)
+
+        with self.store.connect() as db, patch.object(dashboards, "parse_formula", ingest_during_validation):
+            result = dashboards.query_panel(db, page["id"], panel["id"])
+        self.assertEqual(result, {"points": [{"label": "All events", "value": 10}], "scanned": 1, "skipped": 0})
+        self.assertEqual(self.graph_data(page, panel)[0], 400)
 
     def test_graph_time_and_category_grouping(self):
         self.login()

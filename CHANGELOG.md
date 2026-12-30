@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add `*` (all events) graphs with project-scoped event counts and fields shared
+  across received event types. Restrict formulas and grouping to common fields,
+  recheck saved graphs when new types arrive, and index all-event chart queries.
+
 - Replace text-heavy action toolbars with consistently sized icon controls,
   hover/focus hints, accessible labels, and distinct destructive actions.
 - Put page-move controls beside every page and in the page toolbar, with an

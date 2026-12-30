@@ -442,6 +442,17 @@ Arrays and empty objects remain single values for tables. The catalogue tracks
 all observed value kinds; numeric chart calculations ignore nonnumeric values.
 `$events` is a built-in metric with value `1` on every event, useful for event counts.
 
+Select **`*` — All events** to query every received event type in the selected
+project. Its available payload fields are the **intersection (AND)** of the
+per-event-type catalogues: a field must have been observed in every received
+event type, not necessarily every individual event. Formulas and grouping fields
+follow the same restriction. Choose **Event count ($events)** with **Count events**
+to count all matching events without selecting a payload field, even when no
+fields are shared. Time ranges and grouping still apply. New event types are
+included automatically; if a saved graph's field is no longer shared, the graph
+shows a validation error rather than silently reporting a subset. Edit the graph
+to select another common field or event count. Event counts remain valid.
+
 Choose **raw values** to place actual stored values in a graph/table, or **count,
 sum, average, minimum, maximum, or latest** to calculate results per group.
 Count includes non-null values of any kind; the numeric calculations require
@@ -478,7 +489,7 @@ The authenticated admin API exposes:
 
 | Endpoint | Purpose |
 | --- | --- |
-| `GET /api/projects/{id}/event-types` | Event types and their union of metrics |
+| `GET /api/projects/{id}/event-types` | Event types and their union of metrics; `*` with common metrics |
 | `GET/POST /api/dashboards` | List/create pages |
 | `GET/PATCH/DELETE /api/dashboards/{id}` | Read, rename/reorder, or delete a page |
 | `POST /api/dashboards/{id}/panels` | Create a graph |

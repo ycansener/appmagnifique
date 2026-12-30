@@ -239,11 +239,11 @@ async function main() {
     assert.ok(!(await page.locator("#projects").textContent()).includes("Project ID:"));
     const projectCard = page.locator(".project").filter({ has: page.locator("strong").filter({ hasText: "Browser project" }) });
     await projectCard.getByText("Project settings", { exact: true }).click();
-    await projectCard.getByLabel("Accepted event types for Browser project", { exact: true }).fill("browser.event");
+    await projectCard.getByLabel("Accepted event types for Browser project", { exact: true }).fill("browser.event\nbrowser.other\nbrowser.zero");
     await projectCard.getByRole("button", { name: "Save accepted events", exact: true }).click();
     await page.waitForFunction(() => [...document.querySelectorAll("#projects .project")].some((card) =>
       card.querySelector("strong").textContent.includes("Browser project")
-      && card.querySelector("textarea").value === "browser.event" && !card.querySelector("details").open));
+      && card.querySelector("textarea").value === "browser.event\nbrowser.other\nbrowser.zero" && !card.querySelector("details").open));
     const secret = projectSecret;
     assert.ok(endpoint.startsWith("https://"));
     const ingest = await request(endpoint, {
@@ -454,6 +454,61 @@ async function main() {
     await page.getByRole("button", { name: "Toggle navigation", exact: true }).click();
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await page.setViewportSize({ width: 1280, height: 720 });
+    const sendAdditionalEvent = async (type, payload) => {
+      assert.equal((await request(endpoint, {
+        method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${secret}` },
+        body: JSON.stringify({ type, payload, client_id: "browser-client", client_public_key: "browser-public-key",
+          distro_id: "browser-distro", timestamp: "2026-12-27T10:00:00Z" }),
+      })).statusCode, 201);
+    };
+    await sendAdditionalEvent("browser.other", { duration: 7, status: "ok", other_only: 1 });
+    await createLibraryItem("page", "All events dashboard");
+    for (const [title, metric] of [["All event count", "$events"], ["All event duration", "/duration"]]) {
+      await page.getByRole("button", { name: "Add graph", exact: true }).click();
+      await page.getByLabel("Graph project", { exact: true }).selectOption({ label: "Browser project" });
+      await page.waitForFunction(() => !document.getElementById("save-panel").disabled);
+      await page.getByLabel("Graph title").fill(title);
+      await page.getByLabel("Graph type", { exact: true }).selectOption("stat");
+      await page.getByLabel("Graph event type", { exact: true }).selectOption("*");
+      assert.deepEqual(await page.locator("#graph-metric option").evaluateAll((options) => options.map((item) => item.value)),
+        ["$events", "/duration", "/status"]);
+      assert.deepEqual(await page.locator("#graph-group-metric option").evaluateAll((options) => options.map((item) => item.value)),
+        ["$events", "/duration", "/status"]);
+      assert.equal(await page.getByLabel("Calculation", { exact: true }).inputValue(), "count");
+      assert.equal(await page.locator('#panel-form option[value="count"]').textContent(), "Count events");
+      await page.getByLabel("Graph metric", { exact: true }).selectOption(metric);
+      if (metric !== "$events") await page.getByLabel("Calculation", { exact: true }).selectOption("sum");
+      await page.getByLabel("Group by", { exact: true }).selectOption("all");
+      await page.getByLabel("Time range", { exact: true }).selectOption("0");
+      await page.getByRole("button", { name: "Save graph", exact: true }).click();
+      await page.locator("#panel-dialog").waitFor({ state: "hidden" });
+      await page.getByRole("heading", { name: title, exact: true }).waitFor();
+    }
+    const countCard = page.locator(".graph-panel").filter({ has: page.getByRole("heading", { name: "All event count", exact: true }) });
+    const commonCard = page.locator(".graph-panel").filter({ has: page.getByRole("heading", { name: "All event duration", exact: true }) });
+    await page.waitForFunction(() => document.querySelectorAll(".chart-stat").length === 2);
+    assert.equal(await countCard.locator(".chart-stat").textContent(), "3");
+    assert.equal(await commonCard.locator(".chart-stat").textContent(), "70");
+    await page.reload();
+    await page.waitForFunction(() => document.querySelectorAll(".chart-stat").length === 2);
+    await countCard.getByRole("button", { name: "Edit", exact: true }).click();
+    await page.waitForFunction(() => !document.getElementById("save-panel").disabled);
+    assert.equal(await page.getByLabel("Graph event type", { exact: true }).inputValue(), "*");
+    assert.equal(await page.getByLabel("Graph metric", { exact: true }).inputValue(), "$events");
+    assert.equal(await page.getByLabel("Calculation", { exact: true }).inputValue(), "count");
+    await page.locator("#panel-dialog").getByRole("button", { name: "Cancel", exact: true }).click();
+    await sendAdditionalEvent("browser.zero", {});
+    await page.getByRole("button", { name: "Refresh", exact: true }).click();
+    await countCard.locator(".chart-stat").filter({ hasText: /^4$/ }).waitFor();
+    await commonCard.locator(".graph-content").filter({ hasText: "shared by all event types" }).waitFor();
+    await commonCard.getByRole("button", { name: "Edit", exact: true }).click();
+    await page.waitForFunction(() => !document.getElementById("save-panel").disabled);
+    assert.deepEqual(await page.locator("#graph-metric option").evaluateAll((options) => options.map((item) => item.value)), ["$events"]);
+    assert.equal(await page.getByLabel("Calculation", { exact: true }).inputValue(), "count");
+    assert.ok((await page.locator("#graph-event-help").textContent()).includes("No payload fields are shared"));
+    await page.getByRole("button", { name: "Save graph", exact: true }).click();
+    await page.locator("#panel-dialog").waitFor({ state: "hidden" });
+    await commonCard.locator(".chart-stat").filter({ hasText: /^4$/ }).waitFor();
     const timePositions = await page.evaluate(() => {
       const container = document.createElement("div");
       ChartRenderer.render(container, { chart_type: "line", group_by: "time", title: "Time axis", color: "#086f68" }, {

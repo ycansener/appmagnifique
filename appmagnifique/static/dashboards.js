@@ -167,7 +167,7 @@ async function loadDashboardPage() {
     card.dataset.panelId = panel.id;
     const heading = element("div", "", "heading");
     const title = element("div", "");
-    title.append(element("h3", panel.title), element("p", `${projectList.find((project) => project.id === panel.project_id)?.name || "Project"} · ${panel.event_type} · ${panel.aggregation} ${panel.metric}`));
+    title.append(element("h3", panel.title), element("p", `${projectList.find((project) => project.id === panel.project_id)?.name || "Project"} · ${panel.event_type === "*" ? "All events (*)" : panel.event_type} · ${panel.aggregation} ${panel.metric}`));
     const controls = element("div", "", "actions");
     const move = async (offset) => {
       const order = dashboardPage.panels.map((item) => item.id);
@@ -218,8 +218,29 @@ function updateEditorMetrics() {
   }
   if (type?.metrics.some((field) => field.path === metric)) $("graph-metric").value = metric;
   if (type?.metrics.some((field) => field.path === grouping)) $("graph-group-metric").value = grouping;
+  if (type?.type === "*" && $("graph-metric").value === "$events" && metric !== "$events") {
+    panelForm.elements.aggregation.value = "count";
+  }
+  $("graph-event-help").textContent = type?.type === "*"
+    ? type.metrics.length > 1
+      ? "Only fields shared by all received event types are available. Choose Event count ($events) to count events without a payload field."
+      : "No payload fields are shared by all received event types. Use Event count ($events) to count events without a payload field."
+    : "Fields include all metrics received for the selected event type.";
+  updateCountLabel();
   $("graph-group-metric").disabled = $("graph-group-by").value !== "metric";
   $("save-panel").disabled = !type;
+}
+
+function updateCountLabel() {
+  panelForm.elements.aggregation.querySelector('option[value="count"]').textContent =
+    $("graph-metric").value === "$events" ? "Count events" : "Count non-null values";
+}
+
+function selectEventCount() {
+  if ($("graph-event-type").value === "*" && $("graph-metric").value === "$events") {
+    panelForm.elements.aggregation.value = "count";
+  }
+  updateCountLabel();
 }
 
 async function loadEditorTypes() {
@@ -234,7 +255,9 @@ async function loadEditorTypes() {
   if (request !== editorRequest || !$("panel-dialog").open) return;
   editorTypes = result.event_types;
   $("graph-event-type").replaceChildren();
-  for (const type of editorTypes) $("graph-event-type").add(new Option(type.type, type.type));
+  for (const type of editorTypes) {
+    $("graph-event-type").add(new Option(type.type === "*" ? "* \u2014 All events" : type.type, type.type));
+  }
   if (editingPanel?.project_id === projectId && editorTypes.some((item) => item.type === editingPanel.event_type)) {
     $("graph-event-type").value = editingPanel.event_type;
   }
@@ -399,7 +422,8 @@ $("panel-dialog").addEventListener("cancel", () => { editorRequest++; });
 $("graph-project").addEventListener("change", () => {
   loadEditorTypes().catch((error) => panelError(error.message));
 });
-$("graph-event-type").addEventListener("change", updateEditorMetrics);
+$("graph-event-type").addEventListener("change", () => { updateEditorMetrics(); selectEventCount(); });
+$("graph-metric").addEventListener("change", selectEventCount);
 $("graph-group-by").addEventListener("change", updateEditorMetrics);
 panelForm.addEventListener("submit", async (event) => {
   event.preventDefault();
