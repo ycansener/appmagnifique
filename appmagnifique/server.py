@@ -82,11 +82,17 @@ class Store:
                     ON telemetry(project_id, id DESC);
                 CREATE INDEX IF NOT EXISTS telemetry_received_at
                     ON telemetry(received_at);
+                CREATE TABLE IF NOT EXISTS client_bans (
+                    client_id TEXT PRIMARY KEY,
+                    banned_at TEXT NOT NULL
+                );
             """)
             columns = {row["name"] for row in db.execute("PRAGMA table_info(telemetry)")}
             for column in ("client_id", "client_public_key", "distro_id"):
                 if column not in columns:
                     db.execute(f"ALTER TABLE telemetry ADD COLUMN {column} TEXT")
+            db.execute("""CREATE INDEX IF NOT EXISTS telemetry_client
+                          ON telemetry(client_id, type, received_at)""")
             if "event_id" not in columns:
                 db.execute("ALTER TABLE telemetry ADD COLUMN event_id TEXT")
             db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS telemetry_event_id
@@ -337,16 +343,18 @@ class Handler(BaseHTTPRequestHandler):
             file, content_type = VENDOR_ASSETS[path]
             return self.reply(200, (STATIC / "vendor" / file).read_bytes(), content_type=content_type)
         if method == "GET" and path in (
-                "/", "/projects", "/dashboards", "/events",
-                "/app.js", "/dashboards.js", "/charts.js", "/theme.js", "/style.css",
+                "/", "/projects", "/dashboards", "/events", "/moderation",
+                "/app.js", "/dashboards.js", "/moderation.js", "/charts.js", "/theme.js", "/style.css",
                 "/favicon.svg", "/icon.svg", "/logo.svg", "/logo-dark.svg", "/site.webmanifest"):
             file, content_type = {
                 "/": ("index.html", "text/html"),
                 "/projects": ("index.html", "text/html"),
                 "/dashboards": ("index.html", "text/html"),
                 "/events": ("index.html", "text/html"),
+                "/moderation": ("index.html", "text/html"),
                 "/app.js": ("app.js", "text/javascript"),
                 "/dashboards.js": ("dashboards.js", "text/javascript"),
+                "/moderation.js": ("moderation.js", "text/javascript"),
                 "/charts.js": ("charts.js", "text/javascript"),
                 "/theme.js": ("theme.js", "text/javascript"),
                 "/style.css": ("style.css", "text/css"),
@@ -375,6 +383,8 @@ class Handler(BaseHTTPRequestHandler):
             with self.server.auth_lock:
                 self.server.sessions.pop(token, None)
             return self.reply(200, {"ok": True}, self.cookie("", 0))
+        if path in ("/api/moderation/clients", "/api/moderation/client"):
+            return self.moderation_route(path, parse_qs(parsed.query))
         if path == "/api/projects":
             if method == "GET":
                 return self.projects()
@@ -395,6 +405,68 @@ class Handler(BaseHTTPRequestHandler):
         if method == "GET" and path == "/api/telemetry":
             return self.telemetry(parse_qs(parsed.query))
         raise APIError(404, "Not found.")
+
+    def validate_client_id(self, value):
+        if not isinstance(value, str) or not 1 <= len(value.strip()) <= 256:
+            raise APIError(400, "client_id must contain 1-256 characters.")
+        return value.strip()
+
+    def moderation_route(self, path, query):
+        method = self.command
+        if method not in ("GET", "PATCH") or (path.endswith("/clients") and method != "GET"):
+            raise APIError(405, "Use GET to list/view clients or PATCH to change a client's ban.")
+        with self.server.store.connect() as db:
+            db.execute("BEGIN IMMEDIATE" if method == "PATCH" else "BEGIN")
+            if method == "PATCH":
+                data = self.body()
+                if not isinstance(data, dict) or set(data) != {"client_id", "banned"} or type(data["banned"]) is not bool:
+                    raise APIError(400, "Provide client_id and a boolean banned flag.")
+                client_id = self.validate_client_id(data["client_id"])
+                if data["banned"]:
+                    db.execute("INSERT OR IGNORE INTO client_bans VALUES (?, ?)", (client_id, now()))
+                else:
+                    db.execute("DELETE FROM client_bans WHERE client_id = ?", (client_id,))
+                result = {"client_id": client_id, "banned": data["banned"]}
+            elif path.endswith("/clients"):
+                search = query.get("search", [""])[0]
+                try:
+                    limit = int(query.get("limit", ["50"])[0])
+                    offset = int(query.get("offset", ["0"])[0])
+                    if not 1 <= limit <= 100 or not 0 <= offset <= 2147483647 or len(search) > 256:
+                        raise ValueError()
+                except ValueError:
+                    raise APIError(400, "Limit must be 1-100, offset a nonnegative integer, and search at most 256 characters.")
+                clients = """WITH clients AS (
+                    SELECT client_id FROM telemetry WHERE client_id IS NOT NULL AND client_id != ''
+                    UNION SELECT client_id FROM client_bans
+                ) """
+                total = db.execute(clients + "SELECT COUNT(*) FROM clients WHERE instr(client_id, ?) > 0",
+                                   (search,)).fetchone()[0]
+                rows = db.execute(clients + """
+                    SELECT c.client_id, COUNT(t.id) AS event_count,
+                           MIN(t.received_at) AS first_received_at, MAX(t.received_at) AS last_received_at,
+                           b.banned_at
+                    FROM clients c LEFT JOIN telemetry t ON t.client_id = c.client_id
+                    LEFT JOIN client_bans b ON b.client_id = c.client_id
+                    WHERE instr(c.client_id, ?) > 0
+                    GROUP BY c.client_id ORDER BY event_count DESC, c.client_id LIMIT ? OFFSET ?
+                """, (search, limit, offset)).fetchall()
+                result = {"clients": [{**dict(row), "banned": row["banned_at"] is not None} for row in rows],
+                          "total": total, "limit": limit, "offset": offset}
+            else:
+                client_id = self.validate_client_id(query.get("client_id", [""])[0])
+                row = db.execute("""SELECT COUNT(*) AS event_count, MIN(received_at) AS first_received_at,
+                                    MAX(received_at) AS last_received_at FROM telemetry WHERE client_id = ?""",
+                                 (client_id,)).fetchone()
+                ban = db.execute("SELECT banned_at FROM client_bans WHERE client_id = ?", (client_id,)).fetchone()
+                if not row["event_count"] and not ban:
+                    raise APIError(404, "Client not found.")
+                types = db.execute("""SELECT type, COUNT(*) AS event_count FROM telemetry
+                                      WHERE client_id = ? GROUP BY type ORDER BY event_count DESC, type""",
+                                   (client_id,)).fetchall()
+                result = {"client_id": client_id, **dict(row), "banned": ban is not None,
+                          "banned_at": ban["banned_at"] if ban else None, "event_types": [dict(item) for item in types]}
+        return self.reply(200, result)
 
     def dashboard_folder_route(self, path):
         match = re.fullmatch(r"/api/dashboard-folders(?:/([a-f0-9]{32}))?", path)
@@ -617,6 +689,9 @@ class Handler(BaseHTTPRequestHandler):
     def store_event(self, db, project_id, allowed, data, *, require_id=False):
         if not isinstance(data, dict):
             raise APIError(400, "Each event must be a JSON object.")
+        client_id = self.validate_client_id(data.get("client_id"))
+        if db.execute("SELECT 1 FROM client_bans WHERE client_id = ?", (client_id,)).fetchone():
+            raise APIError(403, "This client_id is banned from telemetry ingestion.")
         client_event_id = data.get("event_id")
         if require_id or "event_id" in data:
             if not isinstance(client_event_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", client_event_id):
@@ -632,8 +707,8 @@ class Handler(BaseHTTPRequestHandler):
             raise APIError(400, "Type must contain 1–100 characters.")
         if not isinstance(payload, dict):
             raise APIError(400, "Payload must be a JSON object.")
-        metadata = {}
-        for field, limit in (("client_id", 256), ("client_public_key", 16384)):
+        metadata = {"client_id": client_id}
+        for field, limit in (("client_public_key", 16384),):
             value = data.get(field)
             if not isinstance(value, str) or not 1 <= len(value.strip()) <= limit:
                 raise APIError(400, f"{field} must contain 1-{limit} characters.")

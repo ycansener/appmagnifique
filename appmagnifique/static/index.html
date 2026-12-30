@@ -16,6 +16,7 @@
   <script src="/charts.js" defer></script>
   <script src="/app.js" defer></script>
   <script src="/dashboards.js" defer></script>
+  <script src="/moderation.js" defer></script>
 </head>
 <body class="layout-fixed sidebar-expand-lg sidebar-mini sidebar-without-hover bg-body-tertiary auth-screen">
   <div class="app-wrapper">
@@ -31,6 +32,7 @@
           <li class="nav-item"><a class="nav-link" href="/projects" aria-label="Projects" title="Projects"><i class="nav-icon bi bi-grid" aria-hidden="true"></i><p>Projects</p></a></li>
           <li class="nav-item"><a class="nav-link" href="/dashboards" aria-label="Dashboards" title="Dashboards"><i class="nav-icon bi bi-speedometer2" aria-hidden="true"></i><p>Dashboards</p></a></li>
           <li class="nav-item"><a class="nav-link" href="/events" aria-label="Events" title="Events"><i class="nav-icon bi bi-activity" aria-hidden="true"></i><p>Events</p></a></li>
+          <li class="nav-item"><a class="nav-link" href="/moderation" aria-label="Moderation" title="Moderation"><i class="nav-icon bi bi-shield-check" aria-hidden="true"></i><p>Moderation</p></a></li>
         </ul>
       </nav>
       <section id="dashboard-explorer" class="dashboard-sidebar" aria-label="Dashboard explorer" hidden>
@@ -88,6 +90,25 @@
           <div class="heading"><div><h2>Event stream</h2><p>Newest arrivals first. Expand an event to inspect its payload.</p></div></div>
           <form id="filter-form" class="filters"><label>Project<select id="project-filter"><option value="">All projects</option></select></label><label>Event type<input id="type-filter" maxlength="100" placeholder="All types"></label><button data-icon="funnel">Apply filters</button></form>
           <div id="events"></div><button id="more" data-icon="chevron-down" hidden>Load older events</button>
+        </section>
+      </section>
+      <section id="moderation-page" aria-label="Moderation page" hidden>
+        <p>Counts represent accepted telemetry events, including individual events in batches, across all projects. Rejected requests are not counted. Client IDs are caller-supplied identifiers, not verified app identities.</p>
+        <p id="moderation-loading" role="status" hidden>Loading clients...</p>
+        <section id="moderation-list" class="panel card" hidden>
+          <div class="heading"><div><h2>Clients</h2><p>Select a client ID to inspect its event distribution. Bans apply across all projects and preserve existing telemetry.</p></div></div>
+          <form id="moderation-filter" class="filters"><label>Search client IDs<input id="moderation-search" maxlength="256" type="search" placeholder="Find a client ID"></label><button data-icon="search" aria-label="Search clients"></button></form>
+          <div class="table-responsive"><table class="moderation-table"><caption class="visually-hidden">Telemetry clients and moderation status</caption><thead><tr><th scope="col">Client ID</th><th scope="col">Events received</th><th scope="col">Last received</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead><tbody id="moderation-clients"></tbody></table></div>
+          <p id="moderation-empty" class="empty" hidden>No clients found.</p>
+          <div class="heading moderation-pagination"><p id="moderation-range" role="status"></p><div class="actions"><button id="moderation-previous" data-icon="chevron-left" aria-label="Previous clients"></button><button id="moderation-next" data-icon="chevron-right" aria-label="Next clients"></button></div></div>
+        </section>
+        <section id="moderation-detail" class="panel card" hidden>
+          <div class="heading"><div class="moderation-client-heading"><a id="moderation-back" href="/moderation">Back to clients</a><h2 id="moderation-client-id"></h2><p id="moderation-client-summary"></p></div><div id="moderation-client-actions" class="actions"></div></div>
+          <p id="moderation-ban-note" class="alert alert-danger" hidden></p>
+          <h3>Event distribution</h3>
+          <p>Accepted events grouped by event type. The chart shows the top 10 types; the table includes all types.</p>
+          <div id="moderation-chart" class="moderation-chart"></div>
+          <div class="table-responsive"><table class="moderation-table"><caption class="visually-hidden">Client event distribution</caption><thead><tr><th scope="col">Event type</th><th scope="col">Events received</th><th scope="col">Share</th></tr></thead><tbody id="moderation-distribution"></tbody></table></div>
         </section>
       </section>
     </div>

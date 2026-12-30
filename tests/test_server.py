@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import urlencode
 
 from appmagnifique.healthcheck import main as healthcheck
 from appmagnifique import dashboards
@@ -359,7 +360,9 @@ class ServerTests(unittest.TestCase):
             ("/projects", b'id="projects-page"'),
             ("/dashboards", b'id="dashboards-page"'),
             ("/events", b'id="events-page"'),
+            ("/moderation", b'id="moderation-page"'),
             ("/app.js", b"loadEvents"),
+            ("/moderation.js", b"loadModeration"),
             ("/theme.js", b"appmagnifique.theme"),
             ("/style.css", b":root"),
         ):
@@ -369,9 +372,9 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
             self.assertIn("script-src 'self'", headers["Content-Security-Policy"])
             self.assertEqual(headers["Cache-Control"], "no-store")
-            if path in ("/", "/projects", "/dashboards", "/events"):
+            if path in ("/", "/projects", "/dashboards", "/events", "/moderation"):
                 self.assertEqual(headers["Content-Type"], "text/html; charset=utf-8")
-        for path in ("/missing", "/projects/missing", "/dashboards/missing", "/events/missing"):
+        for path in ("/missing", "/projects/missing", "/dashboards/missing", "/events/missing", "/moderation/missing"):
             self.assertEqual(self.request("GET", path)[0], 404)
         with patch.dict(os.environ, {"APPMAGNIFIQUE_TLS_CERT": "",
                                      "APPMAGNIFIQUE_PORT": str(self.server.server_port)}):
@@ -690,6 +693,97 @@ class ServerTests(unittest.TestCase):
 
     def graph_data(self, page, panel):
         return self.request("GET", f"/api/dashboards/{page['id']}/panels/{panel['id']}/data")
+
+    def test_moderation_client_totals_distribution_search_and_pagination(self):
+        self.login()
+        first, second = self.project(), self.project("Second")
+        repeated = {"type": "request", "payload": {}, "client_id": "alpha", "event_id": "repeat"}
+        self.ingest(first, repeated)
+        self.ingest(first, repeated)
+        self.ingest(first, {"type": "request", "payload": {}, "client_id": "alpha"})
+        self.ingest(first, {"type": "other", "payload": {}, "client_id": "alpha"})
+        self.ingest(second, {"type": "request", "payload": {}, "client_id": "alpha"})
+        self.ingest(first, {"type": "request", "payload": {}, "client_id": "beta"})
+        special = 'client_%/ ?&<script>+#'
+        self.ingest(first, {"type": "event", "payload": {}, "client_id": special})
+        self.assertEqual(self.ingest(first, {"type": "not-allowed", "payload": {}, "client_id": "alpha"})[0], 403)
+        status, listing, _ = self.request("GET", "/api/moderation/clients?limit=1")
+        self.assertEqual(status, 200)
+        self.assertEqual(listing["total"], 3)
+        self.assertEqual([(row["client_id"], row["event_count"]) for row in listing["clients"]], [("alpha", 4)])
+        self.assertFalse(listing["clients"][0]["banned"])
+        self.assertEqual(self.request("GET", "/api/moderation/clients?limit=1&offset=1")[1]["clients"][0]["client_id"], "beta")
+        detail = self.request("GET", "/api/moderation/client?client_id=alpha")[1]
+        self.assertEqual(detail["event_count"], 4)
+        self.assertEqual(detail["event_types"], [{"type": "request", "event_count": 3}, {"type": "other", "event_count": 1}])
+        self.assertTrue(detail["first_received_at"])
+        self.assertTrue(detail["last_received_at"])
+        searched = self.request("GET", "/api/moderation/clients?" + urlencode({"search": "_%"}))[1]
+        self.assertEqual([row["client_id"] for row in searched["clients"]], [special])
+        self.assertEqual(self.request("GET", "/api/moderation/client?" + urlencode({"client_id": special}))[1]["event_count"], 1)
+        for query in ("limit=0", "limit=101", "offset=-1", "offset=bad", "offset=2147483648", "search=" + "a" * 257):
+            self.assertEqual(self.request("GET", "/api/moderation/clients?" + query)[0], 400)
+        self.assertEqual(self.request("GET", "/api/moderation/client")[0], 400)
+        self.assertEqual(self.request("GET", "/api/moderation/client?client_id=missing")[0], 404)
+
+    def test_moderation_bans_reject_all_ingestion_routes_and_preserve_history(self):
+        self.login()
+        first, second = self.project(), self.project("Second")
+        original = self.batch_event("existing")
+        self.assertEqual(self.ingest(first, original)[0], 201)
+        body = {"client_id": original["client_id"], "banned": True}
+        self.assertEqual(self.request("PATCH", "/api/moderation/client", body)[0], 200)
+        self.server.store = Store(self.path)
+        detail_url = "/api/moderation/client?" + urlencode({"client_id": original["client_id"]})
+        detail = self.request("GET", detail_url)[1]
+        self.assertTrue(detail["banned"])
+        self.assertTrue(detail["banned_at"])
+        self.assertEqual(detail["event_count"], 1)
+        for project in (first, second):
+            for secret_only in (False, True):
+                status, error, _ = self.ingest(project, {**original, "payload": {"blocked_field": 1}}, secret_only=secret_only)
+                self.assertEqual(status, 403)
+                self.assertIn("banned", error["error"])
+        self.assertEqual(self.ingest(first, original)[0], 403)
+        self.assertEqual(self.ingest(first, {"client_id": " " + original["client_id"] + " "})[0], 403)
+        allowed = self.batch_event("allowed", client_id="allowed-client")
+        status, batch, _ = self.request("POST", "/v1/telemetry/batch", {"events": [original, allowed, original]},
+                                       {"Authorization": "Bearer " + first["secret"]})
+        self.assertEqual(status, 200)
+        self.assertEqual([row["status"] for row in batch["results"]], [403, 201, 403])
+        with self.store.connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM telemetry").fetchone()[0], 2)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM metric_catalogue WHERE path = '/blocked_field'").fetchone()[0], 0)
+        self.assertEqual(self.request("GET", detail_url)[1]["event_count"], 1)
+        self.assertEqual(self.request("PATCH", "/api/moderation/client", {**body, "banned": False})[0], 200)
+        self.assertEqual(self.ingest(second, self.batch_event("after-unban"), secret_only=True)[0], 201)
+        self.assertFalse(self.request("GET", detail_url)[1]["banned"])
+        self.assertEqual(self.request("GET", detail_url)[1]["event_count"], 2)
+
+    def test_moderation_permissions_validation_and_bans_without_history(self):
+        path = "/api/moderation/client"
+        body = {"client_id": "client-123", "banned": True}
+        for method, url, data in (("GET", "/api/moderation/clients", None),
+                                  ("GET", path + "?client_id=client-123", None), ("PATCH", path, body)):
+            self.assertEqual(self.request(method, url, data)[0], 401)
+        self.login()
+        self.assertEqual(self.request("PATCH", path, body, {"X-CSRF-Token": ""})[0], 403)
+        for invalid in ({}, {**body, "banned": "true"}, {**body, "banned": 1},
+                        {**body, "client_id": ""}, {**body, "client_id": " "},
+                        {**body, "client_id": "a" * 257}, {**body, "extra": True}):
+            self.assertEqual(self.request("PATCH", path, invalid)[0], 400)
+        self.assertEqual(self.request("POST", path, body)[0], 405)
+        self.assertEqual(self.request("PATCH", "/api/moderation/clients", body)[0], 405)
+        project = self.project()
+        self.ingest(project)
+        self.assertEqual(self.request("PATCH", path, body)[0], 200)
+        self.request("DELETE", "/api/projects/" + project["id"])
+        listing = self.request("GET", "/api/moderation/clients")[1]["clients"]
+        self.assertEqual(len(listing), 1)
+        self.assertEqual((listing[0]["event_count"], listing[0]["banned"]), (0, True))
+        self.assertEqual(self.request("GET", path + "?client_id=client-123")[1]["event_types"], [])
+        self.request("PATCH", path, {**body, "banned": False})
+        self.assertEqual(self.request("GET", "/api/moderation/clients")[1]["clients"], [])
 
     def test_event_type_alias_and_metric_union_are_project_scoped(self):
         self.login()

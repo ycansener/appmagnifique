@@ -85,7 +85,7 @@ async function main() {
       assert.equal(await page.title(), `${title} \u00b7 appmagnifique`);
       await page.getByRole("heading", { name: title, exact: true }).waitFor();
       assert.equal(await page.locator('#portal-nav [aria-current="page"]').getAttribute("href"), `/${name}`);
-      for (const other of ["projects", "dashboards", "events"].filter((other) => other !== name)) {
+      for (const other of ["projects", "dashboards", "events", "moderation"].filter((other) => other !== name)) {
         assert.equal(await page.locator(`#${other}-page`).isVisible(), false);
       }
     };
@@ -509,6 +509,76 @@ async function main() {
     await page.getByRole("button", { name: "Save graph", exact: true }).click();
     await page.locator("#panel-dialog").waitFor({ state: "hidden" });
     await commonCard.locator(".chart-stat").filter({ hasText: /^4$/ }).waitFor();
+    await page.getByRole("navigation", { name: "Portal pages" }).getByRole("link", { name: "Moderation", exact: true }).click();
+    await expectPage("moderation");
+    const clients = page.locator("#moderation-clients");
+    await clients.getByRole("link", { name: "browser-client", exact: true }).waitFor();
+    assert.equal(await clients.locator("tr").count(), 2);
+    const clientRow = clients.locator("tr").filter({ has: page.getByRole("link", { name: "browser-client", exact: true }) });
+    assert.equal(await clientRow.locator("td").nth(1).textContent(), "3");
+    assert.equal(await clientRow.locator("td").nth(3).textContent(), "Allowed");
+    await clientRow.getByRole("link", { name: "browser-client", exact: true }).click();
+    await page.locator("#moderation-detail").waitFor({ state: "visible" });
+    assert.equal(new URL(page.url()).searchParams.get("client_id"), "browser-client");
+    assert.equal(await page.locator("#moderation-client-id").textContent(), "browser-client");
+    assert.equal(await page.locator("#moderation-distribution tr").count(), 3);
+    assert.deepEqual(await page.locator("#moderation-distribution tr").evaluateAll((rows) =>
+      rows.map((row) => [...row.cells].map((cell) => cell.textContent))),
+    [["browser.event", "1", "33.3%"], ["browser.other", "1", "33.3%"], ["browser.zero", "1", "33.3%"]]);
+    assert.equal(await page.locator("#moderation-chart svg").getAttribute("aria-label"), "Events by type");
+    page.once("dialog", (dialog) => dialog.dismiss());
+    await page.getByRole("button", { name: "Ban client browser-client", exact: true }).click();
+    assert.equal(await page.locator("#moderation-ban-note").isVisible(), false);
+    page.once("dialog", (dialog) => dialog.accept());
+    await page.getByRole("button", { name: "Ban client browser-client", exact: true }).click();
+    await page.getByRole("button", { name: "Unban client browser-client", exact: true }).waitFor();
+    await page.locator("#moderation-ban-note").waitFor({ state: "visible" });
+    const blockedEvent = { type: "browser.other", payload: { blocked_only: true }, client_id: "browser-client",
+      client_public_key: "browser-public-key", distro_id: "browser-distro", timestamp: "2026-12-27T10:00:00Z" };
+    assert.equal((await request(endpoint, {
+      method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${secret}` },
+      body: JSON.stringify(blockedEvent),
+    })).statusCode, 403);
+    const moderatedBatch = await page.request.post(`${endpoint}/batch`, {
+      headers: { Authorization: `Bearer ${secret}` },
+      data: { events: [{ ...blockedEvent, event_id: "blocked-batch-event" },
+        { ...blockedEvent, event_id: "allowed-batch-event", client_id: "other-client", payload: {} }] },
+    });
+    assert.equal(moderatedBatch.status(), 200);
+    assert.deepEqual((await moderatedBatch.json()).results.map((result) => result.status), [403, 201]);
+    await page.reload();
+    await page.getByRole("button", { name: "Unban client browser-client", exact: true }).waitFor();
+    assert.ok((await page.locator("#moderation-client-summary").textContent()).startsWith("3 accepted events"));
+    await page.getByRole("link", { name: "Back to clients", exact: true }).click();
+    await clientRow.getByRole("button", { name: "Unban client browser-client", exact: true }).waitFor();
+    assert.equal(await clientRow.locator("td").nth(3).textContent(), "Banned");
+    await page.getByLabel("Search client IDs", { exact: true }).fill("browser-");
+    await page.getByRole("button", { name: "Search clients", exact: true }).click();
+    await page.waitForFunction(() => document.querySelectorAll("#moderation-clients tr").length === 1);
+    assert.equal(new URL(page.url()).searchParams.get("search"), "browser-");
+    assert.equal(await page.getByRole("button", { name: "Previous clients", exact: true }).isDisabled(), true);
+    assert.equal(await page.getByRole("button", { name: "Next clients", exact: true }).isDisabled(), true);
+    await clientRow.getByRole("button", { name: "Unban client browser-client", exact: true }).click();
+    await clientRow.getByRole("button", { name: "Ban client browser-client", exact: true }).waitFor();
+    await sendAdditionalEvent("browser.other", {});
+    await page.getByRole("button", { name: "Refresh", exact: true }).click();
+    await clientRow.locator("td").nth(1).filter({ hasText: /^4$/ }).waitFor();
+    await page.goto(`${base}/moderation?limit=1`);
+    await clientRow.getByRole("link", { name: "browser-client", exact: true }).waitFor();
+    await page.getByRole("button", { name: "Next clients", exact: true }).click();
+    await clients.getByRole("link", { name: "other-client", exact: true }).waitFor();
+    assert.equal(await clients.locator("tr").count(), 1);
+    assert.equal(await page.getByRole("button", { name: "Next clients", exact: true }).isDisabled(), true);
+    assert.equal(await page.getByRole("button", { name: "Previous clients", exact: true }).isEnabled(), true);
+    await page.getByRole("button", { name: "Previous clients", exact: true }).click();
+    await clientRow.getByRole("link", { name: "browser-client", exact: true }).waitFor();
+    assert.equal(await page.getByRole("button", { name: "Previous clients", exact: true }).isDisabled(), true);
+    await page.setViewportSize({ width: 320, height: 700 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await clientRow.getByRole("link", { name: "browser-client", exact: true }).click();
+    await page.locator("#moderation-detail").waitFor({ state: "visible" });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.setViewportSize({ width: 1280, height: 720 });
     const timePositions = await page.evaluate(() => {
       const container = document.createElement("div");
       ChartRenderer.render(container, { chart_type: "line", group_by: "time", title: "Time axis", color: "#086f68" }, {
@@ -526,6 +596,8 @@ async function main() {
     await page.getByRole("button", { name: "Sign out" }).click();
     await page.locator("#login").waitFor({ state: "visible" });
     assert.equal(await page.locator("#projects").textContent(), "");
+    assert.equal(await page.locator("#moderation-clients").textContent(), "");
+    assert.equal(await page.locator("#moderation-client-id").textContent(), "");
     await page.goBack();
     await page.locator("#login").waitFor({ state: "visible" });
     assert.equal(await page.locator("#portal").isVisible(), false);
@@ -578,7 +650,7 @@ async function main() {
     }
     await rm(temp, { recursive: true, force: true });
   }
-  console.log("Browser regression passed: separate pages, direct links, history, dashboard bookmarks, responsive navigation, environment-managed projects, isolated HTTPS ingestion, metric union, six graph types, formulas, editing, sizing, ordering, reload persistence, filters, logout.");
+  console.log("Browser regression passed: separate pages, direct links, history, dashboard bookmarks, responsive navigation, environment-managed projects, isolated HTTPS ingestion, metric union, six graph types, formulas, editing, sizing, ordering, reload persistence, moderation, global client bans, filters, logout.");
 }
 
 main().catch((error) => { console.error(error); process.exitCode = 1; });

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add a built-in Moderation page with searchable, paginated client activity,
+  per-client event-type distributions, and persistent global ban/unban controls.
+  Reject banned client IDs with 403 on all ingestion routes (per-event results
+  for batches), without deleting history or writing rejected telemetry/metrics.
+
 - Add `*` (all events) graphs with project-scoped event counts and fields shared
   across received event types. Restrict formulas and grouping to common fields,
   recheck saved graphs when new types arrive, and index all-event chart queries.

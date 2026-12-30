@@ -44,7 +44,8 @@ enable [web-managed projects](#web-managed-projects).
 
 Use the navigation to switch between **Projects** (`/projects`) for onboarding
 and credentials, **Dashboards** (`/dashboards`) for saved dashboard pages and
-graphs, and **Events** (`/events`) for the filterable event stream.
+graphs, **Events** (`/events`) for the filterable event stream, and
+**Moderation** (`/moderation`) for client activity and ingestion bans.
 The home URL opens Projects. Each page supports direct links, reloads, and
 browser back/forward navigation; signing in keeps you on the requested page.
 Event filters are included in the Events URL so they survive reloads and can
@@ -60,6 +61,42 @@ run `npm ci` followed by `npm run vendor`.
 Use **Dark theme** above Sign out in the sidebar to switch between light and
 dark appearances. The choice is saved in this browser and applies across portal
 pages and sign-in; light is the default.
+
+### Client moderation
+
+The fixed **Moderation** page lists client IDs, accepted event totals, last
+activity, and ban status across all projects. Search client IDs or use the
+pagination controls. Select a client ID to open a bookmarkable detail view with
+its event-type counts, percentage distribution, and a chart of its top 10 types.
+This page is built in; it does not create or modify saved dashboards.
+
+Counts represent stored, accepted telemetry events, not HTTP batch envelopes
+or rejected attempts. Each accepted event in a batch counts individually;
+deduplicated retries do not increase counts. Legacy events without a client ID
+are excluded.
+
+Use the **Ban client** icon to reject new events for that exact client ID
+**across every project**. Confirmation is required, existing telemetry is kept,
+and bans persist through restarts, credential rotation, and project deletion.
+Use **Unban client** to allow new events again. Client IDs are trimmed before
+matching and otherwise case-sensitive.
+
+Single-event ingestion, including the legacy endpoint, returns **HTTP 403**
+for a banned client. Batch ingestion retains its partial-success contract:
+the overall HTTP response is **200**, with **403** for each blocked event and
+normal results for other clients. Blocked events never write telemetry or metric
+catalogue entries, including retries of previously accepted event IDs.
+Ban updates and ingestion use serialized SQLite write transactions, so requests
+processed after a ban commits cannot insert events for that client.
+
+The signed-in admin API exposes `GET /api/moderation/clients` (optional `search`,
+`limit` from 1-100, and `offset`), `GET /api/moderation/client?client_id=...`, and
+CSRF-protected `PATCH /api/moderation/client` with
+`{"client_id":"device-123","banned":true}` (or `false` to unban).
+
+Client IDs remain caller-supplied metadata: this blocks the identifier, not a
+verified person, device, or official app installation. It is not a replacement
+for project authentication, registered installation credentials, or rate limits.
 
 ## Docker
 
