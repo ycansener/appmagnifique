@@ -7,47 +7,93 @@
   <title>appmagnifique · Telemetry</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any">
   <link rel="manifest" href="/site.webmanifest">
+  <link rel="stylesheet" href="/vendor/adminlte.min.css">
+  <link rel="stylesheet" href="/vendor/bootstrap-icons.min.css">
   <link rel="stylesheet" href="/style.css">
+  <script src="/vendor/bootstrap.bundle.min.js" defer></script>
+  <script src="/vendor/adminlte.min.js" defer></script>
   <script src="/charts.js" defer></script>
   <script src="/app.js" defer></script>
   <script src="/dashboards.js" defer></script>
 </head>
-<body>
-  <header><a href="/" class="brand"><img class="brand-logo" src="/logo.svg" alt="appmagnifique" width="246" height="48"><span>Telemetry, under your control.</span></a><button id="logout" hidden>Sign out</button></header>
-  <main>
-    <p id="message" role="status" hidden></p>
-    <section id="login" class="login panel">
+<body class="layout-fixed sidebar-expand-lg bg-body-tertiary auth-screen">
+  <div class="app-wrapper">
+  <header class="app-header navbar navbar-expand bg-body shadow-sm">
+    <div class="container-fluid">
+      <div class="header-brand">
+        <button id="sidebar-toggle" class="btn btn-link nav-link" data-lte-toggle="sidebar" aria-label="Toggle navigation" aria-controls="app-sidebar" aria-expanded="false" hidden><i class="bi bi-list" aria-hidden="true"></i></button>
+        <a href="/" class="brand"><img class="brand-logo" src="/logo.svg" alt="appmagnifique" width="205" height="40"><span>Telemetry, under your control.</span></a>
+      </div>
+      <button id="logout" class="btn btn-outline-secondary btn-sm" hidden><i class="bi bi-box-arrow-right" aria-hidden="true"></i> Sign out</button>
+    </div>
+  </header>
+  <aside id="app-sidebar" class="app-sidebar bg-dark shadow" data-bs-theme="dark" hidden>
+    <div class="sidebar-brand">
+      <a href="/" class="brand-link"><img src="/icon.svg" width="30" height="30" alt=""><span class="brand-text fw-semibold">magnifique</span></a>
+      <button class="btn btn-link text-white d-lg-none" data-lte-toggle="sidebar" aria-label="Close navigation" aria-controls="app-sidebar"><i class="bi bi-x-lg" aria-hidden="true"></i></button>
+    </div>
+    <div class="sidebar-wrapper">
+      <p class="nav-header">WORKSPACE</p>
+      <nav id="portal-nav" aria-label="Portal pages">
+        <ul class="nav sidebar-menu flex-column">
+          <li class="nav-item"><a class="nav-link" href="/projects"><i class="nav-icon bi bi-grid" aria-hidden="true"></i><p>Projects</p></a></li>
+          <li class="nav-item"><a class="nav-link" href="/dashboards"><i class="nav-icon bi bi-speedometer2" aria-hidden="true"></i><p>Dashboards</p></a></li>
+          <li class="nav-item"><a class="nav-link" href="/events"><i class="nav-icon bi bi-activity" aria-hidden="true"></i><p>Events</p></a></li>
+        </ul>
+      </nav>
+      <section id="dashboard-explorer" class="dashboard-sidebar" aria-label="Dashboard explorer" hidden>
+        <h2 class="nav-header">PAGES AND FOLDERS</h2>
+        <button id="dashboard-root" class="btn btn-outline-light btn-sm" type="button"><i class="bi bi-folder2-open" aria-hidden="true"></i> All dashboards</button>
+        <nav id="dashboard-tree" aria-label="Dashboard pages"></nav>
+        <p id="folder-location" class="muted">New items in: All dashboards</p>
+        <form id="folder-form" class="explorer-form"><label>New folder name<input id="folder-name" maxlength="100" placeholder="e.g. My project" required></label><button>Create folder</button></form>
+        <form id="page-form" class="explorer-form"><label>New page name<input id="page-name" maxlength="100" placeholder="e.g. Service health" required></label><button class="primary">Create page</button></form>
+        <details class="explorer-organize"><summary>Organize folders and pages</summary>
+          <label for="folder-target">Destination folder</label><select id="folder-target"><option value="">All dashboards</option></select>
+          <div class="actions"><button id="move-page" disabled>Move page</button><button id="rename-folder" disabled>Rename folder</button><button id="move-folder" disabled>Move folder</button><button id="delete-folder" class="danger" disabled>Delete folder</button></div>
+          <p>Moving a folder also moves its contents. Only empty folders can be deleted.</p>
+        </details>
+      </section>
+    </div>
+  </aside>
+  <main class="app-main">
+    <p id="message" class="alert alert-warning" role="status" hidden></p>
+    <section id="login" class="login card panel shadow-sm">
       <p class="eyebrow">YOUR TELEMETRY HOME</p>
       <h1>Welcome back.</h1><p>Manage your projects. Understand what’s happening.</p>
       <form id="login-form"><label>Admin password<input name="password" type="password" autocomplete="current-password" required></label><button class="primary">Sign in</button></form>
     </section>
     <div id="portal" hidden>
-      <nav id="portal-nav" class="portal-nav" aria-label="Portal pages"><a href="/projects">Projects</a><a href="/dashboards">Dashboards</a><a href="/events">Events</a></nav>
-      <div class="heading"><div><p class="eyebrow">YOUR TELEMETRY HOME</p><h1 id="page-title">Telemetry dashboard</h1><p id="page-description">Every project, one clear picture.</p></div><button id="refresh">Refresh</button></div>
-      <section class="metrics" aria-label="Telemetry summary"><div class="panel"><span>Total events</span><strong id="total">0</strong></div><div class="panel"><span>Events today · UTC</span><strong id="today">0</strong></div><div class="panel"><span>Active projects</span><strong id="active">0</strong></div></section>
+      <div class="heading app-content-header"><div><p class="eyebrow">YOUR TELEMETRY HOME</p><h1 id="page-title">Telemetry dashboard</h1><p id="page-description">Every project, one clear picture.</p></div><button id="refresh"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> Refresh</button></div>
+      <section class="metrics" aria-label="Telemetry summary">
+        <div class="small-box text-bg-primary"><div class="inner"><h3 id="total">0</h3><p>Total events</p></div><i class="small-box-icon bi bi-activity" aria-hidden="true"></i></div>
+        <div class="small-box text-bg-success"><div class="inner"><h3 id="today">0</h3><p>Events today · UTC</p></div><i class="small-box-icon bi bi-clock-history" aria-hidden="true"></i></div>
+        <div class="small-box text-bg-info"><div class="inner"><h3 id="active">0</h3><p>Active projects</p></div><i class="small-box-icon bi bi-grid" aria-hidden="true"></i></div>
+      </section>
       <section id="projects-page" aria-label="Projects page" hidden>
-        <section class="panel">
+        <section class="panel card">
           <div class="heading"><div><h2>Registered projects</h2><p id="project-management-note">Only registered, enabled projects can send telemetry.</p></div></div>
           <form id="project-form" class="create-form"><label>Project name<input name="name" maxlength="100" placeholder="e.g. My service" required></label><button class="primary">Create project</button></form>
           <section id="credential" class="credential" hidden aria-label="New project credentials"><h3>Save this secret now</h3><p>This secret identifies your project. Configure it in your SDK; no project ID or project-specific URL is needed. It is shown only once, and only its SHA-256 hash is stored. Regenerating a secret invalidates the previous one.</p><label>Secret<input id="new-secret" readonly></label><button id="dismiss-secret">I’ve saved it</button></section>
           <div id="projects" class="projects"></div>
         </section>
-        <section class="panel" aria-label="Telemetry ingestion">
+        <section class="panel card" aria-label="Telemetry ingestion">
           <div class="heading"><div><h2>Send telemetry</h2><p>All projects use one shared HTTPS endpoint. Your bearer secret selects the project.</p></div></div>
           <label>Shared ingestion endpoint<input id="ingestion-endpoint" readonly></label>
           <p>Send a <code>POST</code> request with <code>Authorization: Bearer YOUR_SECRET</code>, or configure your SDK with this server’s base URL and your secret. Each event body must include a non-empty <code>distro_id</code>. No project ID or name is required.</p>
         </section>
       </section>
       <section id="dashboards-page" aria-label="Dashboards page" hidden>
-        <section class="panel dashboard-section">
-          <div class="heading"><div><h2>Dashboard pages</h2><p>Build your own views from any project’s event metrics.</p></div></div>
-          <form id="page-form" class="filters"><label>New page name<input id="page-name" maxlength="100" placeholder="e.g. Service health" required></label><button class="primary">Create page</button></form>
-          <div class="page-toolbar"><label>Dashboard page<select id="dashboard-select"><option value="">Choose a page</option></select></label><button id="rename-page" disabled>Rename page</button><button id="delete-page" class="danger" disabled>Delete page</button><button id="add-panel" class="primary" disabled>Add graph</button></div>
-          <div id="dashboard-panels" class="dashboard-grid"><p class="empty">Create a dashboard page to start adding graphs.</p></div>
-        </section>
+        <div class="dashboard-workspace">
+          <section class="panel card dashboard-section">
+            <div class="heading"><div><h2 id="dashboard-page-name">Dashboard pages</h2><p id="dashboard-page-path">Choose a page or create one in the explorer.</p></div></div>
+            <div class="page-toolbar"><button id="rename-page" disabled>Rename page</button><button id="delete-page" class="danger" disabled>Delete page</button><button id="add-panel" class="primary" disabled>Add graph</button></div>
+            <div id="dashboard-panels" class="dashboard-grid"><p class="empty">Create a dashboard page to start adding graphs.</p></div>
+          </section>
+        </div>
       </section>
       <section id="events-page" aria-label="Events page" hidden>
-        <section class="panel">
+        <section class="panel card">
           <div class="heading"><div><h2>Event stream</h2><p>Newest arrivals first. Expand an event to inspect its payload.</p></div></div>
           <form id="filter-form" class="filters"><label>Project<select id="project-filter"><option value="">All projects</option></select></label><label>Event type<input id="type-filter" maxlength="100" placeholder="All types"></label><button>Apply filters</button></form>
           <div id="events"></div><button id="more" hidden>Load older events</button>
@@ -78,6 +124,7 @@
       <button id="save-panel" class="primary" disabled>Save graph</button>
     </form>
   </dialog>
-  <footer>Self-hosted. Project-scoped. Yours.</footer>
+  <footer class="app-footer"><span>Self-hosted. Project-scoped. Yours.</span><span class="float-end d-none d-sm-inline">magnifique · AdminLTE</span></footer>
+  </div>
 </body>
 </html>

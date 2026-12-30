@@ -21,6 +21,11 @@ function showLogin() {
   $("portal").hidden = true;
   $("logout").hidden = true;
   $("login").hidden = false;
+  $("app-sidebar").hidden = true;
+  $("sidebar-toggle").hidden = true;
+  $("dashboard-explorer").hidden = true;
+  document.body.classList.add("auth-screen");
+  document.body.classList.remove("sidebar-open", "sidebar-collapse");
   document.title = "Sign in \u00b7 appmagnifique";
   clearSecret();
   $("projects").replaceChildren();
@@ -47,11 +52,22 @@ function element(tag, text, className) {
   const node = document.createElement(tag);
   node.textContent = text;
   if (className) node.className = className;
+  styleControl(node);
   return node;
+}
+
+function styleControl(node) {
+  if (node.matches("input, textarea")) node.classList.add("form-control");
+  if (node.matches("select")) node.classList.add("form-select");
+  if (node.matches("button") && !node.classList.contains("btn")) {
+    node.classList.add("btn", node.classList.contains("primary") ? "btn-primary"
+      : node.classList.contains("danger") ? "btn-outline-danger" : "btn-outline-secondary");
+  }
 }
 
 function action(label, callback, className) {
   const button = element("button", label, className);
+  button.classList.add("btn-sm");
   button.type = "button";
   button.addEventListener("click", () => run(callback, button));
   return button;
@@ -92,7 +108,7 @@ async function loadProjects() {
   $("projects").replaceChildren();
   for (const project of projects) {
     $("project-filter").add(new Option(project.name, project.id));
-    const row = element("article", "", "project");
+    const row = element("article", "", "project card");
     const info = element("div", "");
     const title = element("strong", project.name);
     title.append(element("span", project.enabled ? "Active" : "Paused", `badge${project.enabled ? "" : " off"}`));
@@ -163,7 +179,7 @@ async function loadEvents(older = false) {
   const { events, next_before } = await api(`/api/telemetry?${query}`);
   if (!older) $("events").replaceChildren();
   for (const event of events) {
-    const details = element("details", "");
+    const details = element("details", "", "event-item");
     const summary = element("summary", "");
     const time = element("time", new Date(event.received_at).toLocaleString());
     time.dateTime = event.received_at;
@@ -213,6 +229,7 @@ async function showPortal() {
   document.title = `${title} \u00b7 appmagnifique`;
   for (const page of Object.keys(portalPages)) $(`${page}-page`).hidden = page !== portalPage;
   for (const link of $("portal-nav").querySelectorAll("a")) {
+    link.classList.toggle("active", link.pathname === `/${portalPage}`);
     if (link.pathname === `/${portalPage}`) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   }
@@ -222,6 +239,10 @@ async function showPortal() {
   $("login").hidden = true;
   $("portal").hidden = false;
   $("logout").hidden = false;
+  $("app-sidebar").hidden = false;
+  $("sidebar-toggle").hidden = false;
+  $("dashboard-explorer").hidden = portalPage !== "dashboards";
+  document.body.classList.remove("auth-screen");
   await refresh(true);
 }
 
@@ -261,7 +282,10 @@ async function restoreSession() {
   catch { showLogin(); return; }
   await showPortal();
 }
-document.addEventListener("DOMContentLoaded", () => run(restoreSession));
+document.addEventListener("DOMContentLoaded", () => {
+  document.querySelectorAll("input, textarea, select, button").forEach(styleControl);
+  run(restoreSession);
+});
 window.addEventListener("pageshow", (event) => {
   if (event.persisted) run(restoreSession);
 });
@@ -270,4 +294,6 @@ window.addEventListener("pagehide", () => {
   $("panel-dialog").close();
   $("portal").hidden = true;
   $("logout").hidden = true;
+  $("app-sidebar").hidden = true;
+  $("sidebar-toggle").hidden = true;
 });

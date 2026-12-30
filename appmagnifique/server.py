@@ -29,6 +29,15 @@ MAX_BODY = 256 * 1024
 MAX_BATCH = 100
 SESSION_TTL = 8 * 60 * 60
 STATIC = Path(__file__).with_name("static")
+VENDOR_ASSETS = {
+    "/vendor/adminlte.min.css": ("adminlte.min.css", "text/css"),
+    "/vendor/adminlte.min.js": ("adminlte.min.js", "text/javascript"),
+    "/vendor/bootstrap.bundle.min.js": ("bootstrap.bundle.min.js", "text/javascript"),
+    "/vendor/bootstrap-icons.min.css": ("bootstrap-icons.min.css", "text/css"),
+    "/vendor/fonts/bootstrap-icons.woff2": (Path("fonts") / "bootstrap-icons.woff2", "font/woff2"),
+    "/vendor/fonts/bootstrap-icons.woff": (Path("fonts") / "bootstrap-icons.woff", "font/woff"),
+    "/vendor/LICENSES.txt": ("LICENSES.txt", "text/plain"),
+}
 
 
 def now():
@@ -190,13 +199,13 @@ class Handler(BaseHTTPRequestHandler):
     def reply(self, status, value, cookie=None, content_type="application/json"):
         body = json.dumps(value, allow_nan=False).encode() if content_type == "application/json" else value
         self.send_response(status)
-        self.send_header("Content-Type", content_type + "; charset=utf-8")
+        self.send_header("Content-Type", content_type if content_type.startswith("font/") else content_type + "; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
-        self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+        self.send_header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
         if self.is_https():
             self.send_header("Strict-Transport-Security", "max-age=31536000")
         if cookie:
@@ -324,6 +333,9 @@ class Handler(BaseHTTPRequestHandler):
             with self.server.store.connect() as db:
                 db.execute("SELECT 1").fetchone()
             return self.reply(200, {"status": "ok"})
+        if method == "GET" and path in VENDOR_ASSETS:
+            file, content_type = VENDOR_ASSETS[path]
+            return self.reply(200, (STATIC / "vendor" / file).read_bytes(), content_type=content_type)
         if method == "GET" and path in (
                 "/", "/projects", "/dashboards", "/events",
                 "/app.js", "/dashboards.js", "/charts.js", "/style.css",
@@ -373,12 +385,36 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, result)
         if path == "/api/dashboards" or path.startswith("/api/dashboards/"):
             return self.dashboard_route(path)
+        if path == "/api/dashboard-folders" or path.startswith("/api/dashboard-folders/"):
+            return self.dashboard_folder_route(path)
         project = re.fullmatch(r"/api/projects/([a-f0-9]{32})(/secret)?", path)
         if project:
             return self.update_project(project[1], bool(project[2]))
         if method == "GET" and path == "/api/telemetry":
             return self.telemetry(parse_qs(parsed.query))
         raise APIError(404, "Not found.")
+
+    def dashboard_folder_route(self, path):
+        match = re.fullmatch(r"/api/dashboard-folders(?:/([a-f0-9]{32}))?", path)
+        if not match:
+            raise APIError(404, "Not found.")
+        folder_id = match[1]
+        status = 200
+        with self.server.store.connect() as db:
+            if self.command != "GET":
+                db.execute("BEGIN IMMEDIATE")
+            if self.command == "GET":
+                result = dashboards.folder(db, folder_id) if folder_id else {"folders": dashboards.folders(db)}
+            elif self.command == "POST" and not folder_id:
+                result, status = dashboards.create_folder(db, self.body()), 201
+            elif self.command == "PATCH" and folder_id:
+                result = dashboards.update_folder(db, folder_id, self.body())
+            elif self.command == "DELETE" and folder_id:
+                dashboards.delete_folder(db, folder_id)
+                result = {"ok": True}
+            else:
+                raise APIError(405, "Use GET, POST, PATCH, or DELETE on the appropriate folder endpoint.")
+        return self.reply(status, result)
 
     def dashboard_route(self, path):
         match = re.fullmatch(r"/api/dashboards(?:/([a-f0-9]{32})(?:/(panels)(?:/([a-f0-9]{32})(/data)?)?)?)?", path)
@@ -395,7 +431,8 @@ class Handler(BaseHTTPRequestHandler):
                     result = {"dashboards": [dict(row) for row in db.execute(
                         """SELECT d.*, COUNT(p.id) AS panel_count FROM dashboards d
                         LEFT JOIN dashboard_panels p ON p.dashboard_id = d.id
-                        GROUP BY d.id ORDER BY d.created_at, d.id""")]}
+                        GROUP BY d.id ORDER BY d.created_at, d.id""")],
+                              "folders": dashboards.folders(db)}
                 elif method == "POST":
                     result, status = dashboards.create_page(db, self.body()), 201
                 else:

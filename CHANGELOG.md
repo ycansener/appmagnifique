@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- Restyle the portal with AdminLTE 4.10.6, Bootstrap 5, locally bundled icons,
+  a responsive collapsible sidebar, summary widgets, cards, and form controls.
+  Include license notices and a repeatable `npm run vendor` asset update command.
+
+- Replace the dashboard page dropdown with a left-hand pages-and-folders explorer.
+- Create, rename, and move nested folders and move pages between folders.
+  Folder nesting is limited to 20 levels; cyclic moves and deletion of nonempty
+  folders are rejected.
+- Preserve existing root-level pages, graphs, and bookmarked page IDs through
+  additive SQLite migration. Page links support browser back/forward navigation.
+- Provide keyboard-accessible folder disclosures and a responsive stacked
+  explorer layout on smaller screens.
+
 ## 0.4.0 — 2026-12-30
 
 ### Added

@@ -71,6 +71,13 @@ async function main() {
     page.on("pageerror", (error) => { errors.push(error.message); console.error("Browser page error:", error.message); });
     const requestedPaths = [];
     page.on("request", (request) => requestedPaths.push(new URL(request.url()).pathname));
+    const externalRequests = [];
+    page.on("request", (request) => {
+      if (new URL(request.url()).origin !== base) externalRequests.push(request.url());
+    });
+    page.on("console", (entry) => {
+      if (entry.type() === "error" && /Content Security Policy|Refused to/.test(entry.text())) errors.push(entry.text());
+    });
     const expectPage = async (name) => {
       await page.locator(`#${name}-page`).waitFor({ state: "visible" });
       assert.equal(new URL(page.url()).pathname, `/${name}`);
@@ -102,14 +109,19 @@ async function main() {
     await page.getByRole("button", { name: "Sign in", exact: true }).click();
     await page.locator("#portal").waitFor({ state: "visible" });
     await page.getByText("Environment-managed", { exact: true }).first().waitFor();
+    assert.ok(requestedPaths.includes("/vendor/adminlte.min.css"));
+    assert.ok(requestedPaths.includes("/vendor/adminlte.min.js"));
     await expectPage("projects");
     assert.ok(!requestedPaths.includes("/api/telemetry"));
     assert.ok(!requestedPaths.includes("/api/dashboards"));
     await page.setViewportSize({ width: 320, height: 700 });
+    await page.getByRole("button", { name: "Toggle navigation", exact: true }).click();
+    await page.waitForFunction(() => document.body.classList.contains("sidebar-open"));
     assert.ok(await page.evaluate(() => [...document.querySelectorAll("#portal-nav a")].every((link) => {
       const bounds = link.getBoundingClientRect();
       return bounds.width > 0 && bounds.left >= 0 && bounds.right <= innerWidth;
     })));
+    await page.getByRole("button", { name: "Close navigation", exact: true }).click();
     await page.setViewportSize({ width: 1280, height: 720 });
     assert.equal(await page.locator("#project-form").isVisible(), false);
     assert.equal(await page.getByRole("button", { name: "Rotate secret", exact: true }).count(), 0);
@@ -166,7 +178,10 @@ async function main() {
     assert.equal(await page.locator("#type-filter").inputValue(), "browser.event");
     await page.goForward();
     await expectPage("dashboards");
-    await page.getByLabel("New page name", { exact: true }).fill("Browser dashboard");
+    await page.getByLabel("New folder name").fill("Initial project");
+    await page.getByRole("button", { name: "Create folder", exact: true }).click();
+    await page.getByText("New items in: All dashboards / Initial project", { exact: true }).waitFor();
+    await page.getByLabel("New page name").fill("Browser dashboard");
     await page.getByRole("button", { name: "Create page", exact: true }).click();
     await page.getByText("This page is empty. Add a graph to visualize an event metric.").waitFor();
     for (const chartType of ["bar", "line", "area", "pie", "table", "stat"]) {
@@ -174,7 +189,7 @@ async function main() {
       await page.getByRole("button", { name: "Add graph", exact: true }).click();
       await page.getByLabel("Graph project", { exact: true }).selectOption({ label: "Browser project" });
       await page.waitForFunction(() => !document.getElementById("save-panel").disabled);
-      await page.getByLabel("Graph title", { exact: true }).fill(`${chartType} duration`);
+      await page.getByLabel("Graph title").fill(`${chartType} duration`);
       await page.getByLabel("Graph type", { exact: true }).selectOption(chartType);
       await page.getByLabel("Graph event type", { exact: true }).selectOption("browser.event");
       assert.equal(await page.locator('#graph-metric option[value="/requests"]').count(), 1);
@@ -199,7 +214,7 @@ async function main() {
     const barCard = page.locator(".graph-panel").filter({ has: page.getByRole("heading", { name: "bar duration", exact: true }) });
     await barCard.getByRole("button", { name: "Edit", exact: true }).click();
     await page.waitForFunction(() => !document.getElementById("save-panel").disabled);
-    await page.getByLabel("Graph title", { exact: true }).fill("Edited duration");
+    await page.getByLabel("Graph title").fill("Edited duration");
     await page.getByLabel("Panel width", { exact: true }).selectOption("full");
     await page.getByRole("button", { name: "Save graph", exact: true }).click();
     await page.locator("#panel-dialog").waitFor({ state: "hidden" });
@@ -214,19 +229,66 @@ async function main() {
     assert.ok((await page.locator(".graph-panel").nth(1).getAttribute("class")).includes("full"));
     await expectPage("dashboards");
     const savedDashboard = new URL(page.url());
-    const dashboardId = await page.locator("#dashboard-select").inputValue();
+    const dashboardId = new URLSearchParams(savedDashboard.hash.slice(1)).get("dashboard");
+    assert.equal(await page.locator("#dashboard-select").count(), 0);
+    await page.getByRole("navigation", { name: "Dashboard pages" }).getByRole("link", { name: "Browser dashboard", exact: true }).waitFor();
     assert.equal(savedDashboard.hash, `#dashboard=${dashboardId}`);
-    await page.getByLabel("New page name", { exact: true }).fill("Another dashboard");
+    await page.getByLabel("New page name").fill("Another dashboard");
     await page.getByRole("button", { name: "Create page", exact: true }).click();
     await page.getByText("This page is empty. Add a graph to visualize an event metric.").waitFor();
     await page.goto(savedDashboard.href);
     await page.waitForFunction(() => document.querySelectorAll(".graph-note").length === 6);
     await expectPage("dashboards");
-    assert.equal(await page.locator("#dashboard-select").inputValue(), dashboardId);
+    assert.equal(await page.locator('#dashboard-tree a[aria-current="page"]').getAttribute("href"), `#dashboard=${dashboardId}`);
     await page.goto(`${base}/${savedDashboard.hash}`);
     await page.waitForFunction(() => document.querySelectorAll(".graph-note").length === 6);
     await expectPage("dashboards");
-    assert.equal(await page.locator("#dashboard-select").inputValue(), dashboardId);
+    assert.equal(await page.locator('#dashboard-tree a[aria-current="page"]').getAttribute("href"), `#dashboard=${dashboardId}`);
+    await page.getByRole("button", { name: "All dashboards", exact: true }).click();
+    await page.getByLabel("New folder name").fill("Browser project");
+    await page.getByRole("button", { name: "Create folder", exact: true }).click();
+    await page.getByText("New items in: All dashboards / Browser project", { exact: true }).waitFor();
+    await page.getByLabel("New folder name").fill("Operations");
+    await page.getByRole("button", { name: "Create folder", exact: true }).click();
+    await page.getByText("New items in: All dashboards / Browser project / Operations", { exact: true }).waitFor();
+    await page.getByText("Organize folders and pages", { exact: true }).click();
+    await page.getByLabel("Destination folder", { exact: true }).selectOption({ label: "All dashboards / Browser project / Operations" });
+    await page.getByRole("button", { name: "Move page", exact: true }).click();
+    await page.locator("#dashboard-page-path").filter({ hasText: "All dashboards / Browser project / Operations" }).waitFor();
+    await page.reload();
+    await page.waitForFunction(() => document.querySelectorAll(".graph-note").length === 6);
+    assert.equal(await page.locator("#dashboard-page-path").textContent(), "All dashboards / Browser project / Operations");
+    const tree = page.getByRole("navigation", { name: "Dashboard pages" });
+    const projectFolder = tree.locator("details").filter({ has: page.locator("summary").filter({ hasText: /^Browser project$/ }) }).first();
+    const operations = tree.locator("summary").filter({ hasText: /^Operations$/ });
+    await operations.waitFor();
+    await operations.click();
+    assert.equal(await tree.getByRole("link", { name: "Browser dashboard", exact: true }).isVisible(), false);
+    await operations.click();
+    await tree.getByRole("link", { name: "Browser dashboard", exact: true }).waitFor();
+    assert.equal(await projectFolder.getAttribute("open"), "");
+    await tree.getByRole("link", { name: "Another dashboard", exact: true }).click();
+    await page.getByText("This page is empty. Add a graph to visualize an event metric.").waitFor();
+    await page.goBack();
+    await page.waitForFunction(() => document.querySelectorAll(".graph-note").length === 6);
+    assert.equal(new URL(page.url()).hash, `#dashboard=${dashboardId}`);
+    await page.getByText("Organize folders and pages", { exact: true }).click();
+    page.once("dialog", (dialog) => dialog.accept("Production"));
+    await page.getByRole("button", { name: "Rename folder", exact: true }).click();
+    await page.locator("#dashboard-page-path").filter({ hasText: "All dashboards / Browser project / Production" }).waitFor();
+    await page.getByLabel("Destination folder", { exact: true }).selectOption("");
+    await page.getByRole("button", { name: "Move folder", exact: true }).click();
+    await page.locator("#dashboard-page-path").filter({ hasText: /^All dashboards \/ Production$/ }).waitFor();
+    await page.getByRole("button", { name: "Move page", exact: true }).click();
+    await page.locator("#dashboard-page-path").filter({ hasText: /^All dashboards$/ }).waitFor();
+    await tree.locator("summary").filter({ hasText: /^Production$/ }).click();
+    page.once("dialog", (dialog) => dialog.accept());
+    await page.getByRole("button", { name: "Delete folder", exact: true }).click();
+    await page.waitForFunction(() => ![...document.querySelectorAll("#dashboard-tree summary")].some((item) => item.textContent === "Production"));
+    assert.equal(await page.getByRole("button", { name: "Delete folder", exact: true }).isDisabled(), true);
+    await page.setViewportSize({ width: 320, height: 700 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.setViewportSize({ width: 1280, height: 720 });
     const timePositions = await page.evaluate(() => {
       const container = document.createElement("div");
       ChartRenderer.render(container, { chart_type: "line", group_by: "time", title: "Time axis", color: "#086f68" }, {
@@ -248,6 +310,7 @@ async function main() {
     await page.locator("#login").waitFor({ state: "visible" });
     assert.equal(await page.locator("#portal").isVisible(), false);
     assert.equal(await page.locator("#panel-dialog").isVisible(), false);
+    assert.equal(await page.locator("#app-sidebar").isVisible(), false);
     await page.goto(`${base}/events?type=browser.event`);
     await page.getByLabel("Admin password").fill(password);
     await page.getByRole("button", { name: "Sign in", exact: true }).click();
@@ -257,6 +320,7 @@ async function main() {
     await page.getByRole("button", { name: "Sign out", exact: true }).click();
     await page.locator("#login").waitFor({ state: "visible" });
     assert.deepEqual(errors, []);
+    assert.deepEqual(externalRequests, []);
   } catch (error) {
     console.error("Browser regression failed before cleanup:", error);
     throw error;

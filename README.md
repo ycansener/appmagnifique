@@ -50,6 +50,13 @@ browser back/forward navigation; signing in keeps you on the requested page.
 Event filters are included in the Events URL so they survive reloads and can
 be bookmarked.
 
+The portal uses **AdminLTE 4.10.6**, Bootstrap 5, and Bootstrap Icons, with a
+collapsible navigation sidebar, dashboard folder explorer, summary widgets,
+cards, and styled forms. Assets and MIT license notices are included locally
+under `appmagnifique/static/vendor`; no CDN, external fonts, or runtime Node.js
+installation is required. To regenerate the pinned assets during development,
+run `npm ci` followed by `npm run vendor`.
+
 ## Docker
 
 Copy `.env.example` to `.env`, set a strong admin password and project list, then run:
@@ -381,7 +388,7 @@ without deleting events.
 
 ## Custom dashboard pages
 
-On **Dashboards**, use **Dashboard pages** to create a named page, then
+On **Dashboards**, use **New page name** in the sidebar to create a page, then
 **Add graph** to configure each panel. Every panel independently selects its project, event type, metric,
 graph type, calculation, time range, grouping, time bucket, color, and width.
 Supported views are **bar, line, area, pie, table, and single value**. Edit or
@@ -390,6 +397,19 @@ delete pages without deleting telemetry. Page definitions and panel order are
 stored in SQLite, not browser storage, and survive reloads and service restarts.
 Pages can be bookmarked using `/dashboards#dashboard=...`. Existing
 `/#dashboard=...` bookmarks still open the selected dashboard.
+
+The left-hand **Pages and folders** explorer lists dashboard pages directly,
+instead of a page dropdown. Select a folder to create pages or subfolders inside
+it, or select **All dashboards** to create items at the root. Use folder names
+to organize views by project, environment, purpose, or any combination; folders
+do not limit which projects a graph can query. Folders can be nested up to
+20 levels and expanded or collapsed in the explorer.
+
+Under **Organize folders and pages**, choose a destination to move the active
+page or selected folder. Renaming or moving folders preserves page links,
+graphs, and nested contents. Only empty folders can be deleted, to avoid
+accidentally deleting dashboard pages. Existing pages appear at the root after
+upgrading. The hierarchy is stored in SQLite and survives restarts.
 
 An event type's metric catalogue is the **union (OR)** of all payload fields ever
 received for that event type **within that project**. For example, these two

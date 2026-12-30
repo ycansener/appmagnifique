@@ -11,6 +11,7 @@ BUCKETS = (60, 300, 3600, 86400)
 TIME_RANGES = (0, 3600, 86400, 604800, 2592000)
 MAX_QUERY_EVENTS = 50000
 MAX_POINTS = 1000
+MAX_FOLDER_DEPTH = 20
 
 
 class DashboardError(Exception):
@@ -66,6 +67,13 @@ def initialize(db):
         CREATE TABLE IF NOT EXISTS dashboards (
             id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS dashboard_folders (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            parent_id TEXT REFERENCES dashboard_folders(id) ON DELETE RESTRICT,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS dashboard_folders_parent ON dashboard_folders(parent_id);
         CREATE TABLE IF NOT EXISTS dashboard_panels (
             id TEXT PRIMARY KEY,
             dashboard_id TEXT NOT NULL REFERENCES dashboards(id) ON DELETE CASCADE,
@@ -76,6 +84,9 @@ def initialize(db):
         CREATE INDEX IF NOT EXISTS telemetry_chart_query
             ON telemetry(project_id, type, occurred_at, id);
     """)
+    if "folder_id" not in {row["name"] for row in db.execute("PRAGMA table_info(dashboards)")}:
+        db.execute("ALTER TABLE dashboards ADD COLUMN folder_id TEXT REFERENCES dashboard_folders(id) ON DELETE SET NULL")
+    db.execute("CREATE INDEX IF NOT EXISTS dashboards_folder ON dashboards(folder_id)")
     if not db.execute("SELECT 1 FROM schema_migrations WHERE name = 'metric_catalogue_v1'").fetchone():
         for row in db.execute("SELECT project_id, type, payload FROM telemetry"):
             record_metrics(db, row["project_id"], row["type"], json.loads(row["payload"]))
@@ -233,14 +244,19 @@ def page(db, dashboard_id):
 
 def create_page(db, data):
     dashboard_id = secrets.token_hex(16)
-    db.execute("INSERT INTO dashboards VALUES (?, ?, ?)", (dashboard_id, name(data.get("name")), timestamp()))
+    folder_id = validate_folder_parent(db, data.get("folder_id"))
+    db.execute("INSERT INTO dashboards (id, name, created_at, folder_id) VALUES (?, ?, ?, ?)",
+               (dashboard_id, name(data.get("name")), timestamp(), folder_id))
     return page(db, dashboard_id)
 
 
 def update_page(db, dashboard_id, data):
     current = page(db, dashboard_id)
-    if not data or set(data) - {"name", "panel_order"}:
-        raise DashboardError(400, "Provide name and/or panel_order.")
+    if not data or set(data) - {"name", "panel_order", "folder_id"}:
+        raise DashboardError(400, "Provide name, panel_order, and/or folder_id.")
+    if "folder_id" in data:
+        folder_id = validate_folder_parent(db, data["folder_id"])
+        db.execute("UPDATE dashboards SET folder_id = ? WHERE id = ?", (folder_id, dashboard_id))
     if "name" in data:
         db.execute("UPDATE dashboards SET name = ? WHERE id = ?", (name(data["name"]), dashboard_id))
     if "panel_order" in data:
@@ -251,6 +267,68 @@ def update_page(db, dashboard_id, data):
         db.executemany("UPDATE dashboard_panels SET position = ? WHERE id = ? AND dashboard_id = ?",
                        ((position, panel_id, dashboard_id) for position, panel_id in enumerate(order)))
     return page(db, dashboard_id)
+
+
+def folders(db):
+    return [dict(row) for row in db.execute("SELECT * FROM dashboard_folders ORDER BY name COLLATE NOCASE, id")]
+
+
+def folder(db, folder_id):
+    row = db.execute("SELECT * FROM dashboard_folders WHERE id = ?", (folder_id,)).fetchone()
+    if not row:
+        raise DashboardError(404, "Dashboard folder not found.")
+    return dict(row)
+
+
+def validate_folder_parent(db, parent_id, moving=None, *, new_folder=False):
+    if parent_id is not None and not isinstance(parent_id, str):
+        raise DashboardError(400, "Folder must be an existing folder ID or null for the root.")
+    depth, ancestor = 0, parent_id
+    while ancestor is not None:
+        if ancestor == moving:
+            raise DashboardError(400, "A folder cannot be moved into itself or one of its descendants.")
+        ancestor = folder(db, ancestor)["parent_id"]
+        depth += 1
+        if depth > MAX_FOLDER_DEPTH:
+            raise DashboardError(400, f"Folders may be nested at most {MAX_FOLDER_DEPTH} levels deep.")
+    height = 1 if new_folder else 0
+    if moving:
+        height = db.execute("""WITH RECURSIVE descendants(id, depth) AS (
+            SELECT id, 1 FROM dashboard_folders WHERE id = ?
+            UNION ALL SELECT f.id, d.depth + 1 FROM dashboard_folders f
+            JOIN descendants d ON f.parent_id = d.id)
+            SELECT MAX(depth) FROM descendants""", (moving,)).fetchone()[0]
+    if depth + height > MAX_FOLDER_DEPTH:
+        raise DashboardError(400, f"Folders may be nested at most {MAX_FOLDER_DEPTH} levels deep.")
+    return parent_id
+
+
+def create_folder(db, data):
+    folder_id = secrets.token_hex(16)
+    parent_id = validate_folder_parent(db, data.get("parent_id"), new_folder=True)
+    db.execute("INSERT INTO dashboard_folders (id, name, parent_id, created_at) VALUES (?, ?, ?, ?)",
+               (folder_id, name(data.get("name")), parent_id, timestamp()))
+    return folder(db, folder_id)
+
+
+def update_folder(db, folder_id, data):
+    folder(db, folder_id)
+    if not data or set(data) - {"name", "parent_id"}:
+        raise DashboardError(400, "Provide name and/or parent_id.")
+    if "parent_id" in data:
+        parent_id = validate_folder_parent(db, data["parent_id"], moving=folder_id)
+        db.execute("UPDATE dashboard_folders SET parent_id = ? WHERE id = ?", (parent_id, folder_id))
+    if "name" in data:
+        db.execute("UPDATE dashboard_folders SET name = ? WHERE id = ?", (name(data["name"]), folder_id))
+    return folder(db, folder_id)
+
+
+def delete_folder(db, folder_id):
+    folder(db, folder_id)
+    if (db.execute("SELECT 1 FROM dashboard_folders WHERE parent_id = ? LIMIT 1", (folder_id,)).fetchone()
+            or db.execute("SELECT 1 FROM dashboards WHERE folder_id = ? LIMIT 1", (folder_id,)).fetchone()):
+        raise DashboardError(409, "Folder is not empty. Move or delete its pages and subfolders first.")
+    db.execute("DELETE FROM dashboard_folders WHERE id = ?", (folder_id,))
 
 
 def save_panel(db, dashboard_id, data, panel_id=None):

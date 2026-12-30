@@ -386,6 +386,23 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(headers["Content-Type"], "application/manifest+json; charset=utf-8")
         self.assertEqual(json.loads(body)["icons"][0]["src"], "/icon.svg")
 
+    def test_adminlte_assets_are_local_and_explicitly_served(self):
+        for path, mime, marker in (
+            ("/vendor/adminlte.min.css", "text/css", b"AdminLTE"),
+            ("/vendor/adminlte.min.js", "text/javascript", b"AdminLTE"),
+            ("/vendor/bootstrap.bundle.min.js", "text/javascript", b"Bootstrap"),
+            ("/vendor/bootstrap-icons.min.css", "text/css", b"bootstrap-icons"),
+            ("/vendor/fonts/bootstrap-icons.woff2", "font/woff2", b"wOF2"),
+            ("/vendor/fonts/bootstrap-icons.woff", "font/woff", b"wOFF"),
+            ("/vendor/LICENSES.txt", "text/plain", b"MIT"),
+        ):
+            status, body, headers = self.request("GET", path)
+            self.assertEqual(status, 200)
+            self.assertIn(marker, body)
+            self.assertEqual(headers["Content-Type"].split(";")[0], mime)
+        for path in ("/vendor/missing", "/vendor/../server.py", "/vendor/../../package.json"):
+            self.assertEqual(self.request("GET", path)[0], 404)
+
     def test_admin_auth_csrf_logout_and_expiry(self):
         self.assertEqual(self.request("GET", "/api/projects")[0], 401)
         self.assertEqual(self.request("POST", "/api/login", {"password": "bad"})[0], 401)
@@ -601,6 +618,8 @@ class ServerTests(unittest.TestCase):
                 INSERT INTO projects VALUES ('old', 'Legacy', 'hash', 1, '2026-12-27');
                 INSERT INTO telemetry (project_id, type, payload, occurred_at, received_at)
                     VALUES ('old', 'old-event', '{"duration":12}', '2026-12-27', '2026-12-27');
+                CREATE TABLE dashboards (id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at TEXT NOT NULL);
+                INSERT INTO dashboards VALUES ('old-page', 'Existing page', '2026-12-27');
             """)
         store = Store(old_path)
         with store.connect() as db:
@@ -610,6 +629,8 @@ class ServerTests(unittest.TestCase):
             self.assertIsNone(row["client_public_key"])
             self.assertIsNone(row["distro_id"])
             self.assertIsNone(row["event_id"])
+            self.assertEqual(dashboards.page(db, "old-page")["name"], "Existing page")
+            self.assertIsNone(dashboards.page(db, "old-page")["folder_id"])
             self.assertEqual(db.execute("SELECT allowed_event_types FROM projects WHERE id = 'old'").fetchone()[0], "[]")
             self.assertEqual(dashboards.catalogue(db, "old")["event_types"][0]["metrics"][1]["path"], "/duration")
         Store(old_path)
@@ -858,6 +879,82 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(len(self.request("GET", "/api/telemetry")[1]["events"]), 1)
         with self.store.connect() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM dashboard_panels").fetchone()[0], 0)
+
+    def folder(self, name="Project", parent_id=None):
+        status, result, _ = self.request("POST", "/api/dashboard-folders", {"name": name, "parent_id": parent_id})
+        self.assertEqual(status, 201)
+        return result
+
+    def test_dashboard_folders_nested_moves_persistence_and_safe_delete(self):
+        self.login()
+        project = self.project()
+        self.ingest(project)
+        root = self.folder("My project")
+        child = self.folder("Operations", root["id"])
+        other = self.folder("Other project")
+        status, page, _ = self.request("POST", "/api/dashboards", {"name": "Health", "folder_id": child["id"]})
+        self.assertEqual(status, 201)
+        panel = self.graph(page, project)
+        listing = self.request("GET", "/api/dashboards")[1]
+        self.assertEqual(len(listing["folders"]), 3)
+        self.assertEqual(listing["dashboards"][0]["folder_id"], child["id"])
+        for folder in (root, child):
+            self.assertEqual(self.request("DELETE", f"/api/dashboard-folders/{folder['id']}")[0], 409)
+        self.assertEqual(self.request("PATCH", f"/api/dashboard-folders/{child['id']}",
+                                      {"name": "Production", "parent_id": other["id"]})[0], 200)
+        self.server.store = Store(self.path)
+        self.assertEqual(self.request("GET", f"/api/dashboard-folders/{child['id']}")[1]["parent_id"], other["id"])
+        persisted = self.request("GET", f"/api/dashboards/{page['id']}")[1]
+        self.assertEqual(persisted["folder_id"], child["id"])
+        self.assertEqual(persisted["panels"][0]["id"], panel["id"])
+        self.assertEqual(self.request("PATCH", f"/api/dashboards/{page['id']}", {"folder_id": None})[0], 200)
+        self.assertEqual(self.request("DELETE", f"/api/dashboard-folders/{child['id']}")[0], 200)
+        self.assertEqual(self.request("DELETE", f"/api/dashboard-folders/{other['id']}")[0], 200)
+        self.assertEqual(self.request("GET", f"/api/dashboards/{page['id']}")[1]["folder_id"], None)
+        self.assertEqual(len(self.request("GET", "/api/telemetry")[1]["events"]), 1)
+
+    def test_dashboard_folder_cycles_depth_and_atomicity(self):
+        self.login()
+        root = self.folder()
+        child = self.folder("Child", root["id"])
+        for target in (root["id"], child["id"]):
+            self.assertEqual(self.request("PATCH", f"/api/dashboard-folders/{root['id']}",
+                                          {"name": "Not saved", "parent_id": target})[0], 400)
+        self.assertEqual(self.request("GET", f"/api/dashboard-folders/{root['id']}")[1]["name"], root["name"])
+        deepest = child
+        for depth in range(3, dashboards.MAX_FOLDER_DEPTH + 1):
+            deepest = self.folder(f"Level {depth}", deepest["id"])
+        self.assertEqual(self.request("POST", "/api/dashboard-folders",
+                                      {"name": "Too deep", "parent_id": deepest["id"]})[0], 400)
+        self.assertEqual(self.request("POST", "/api/dashboards",
+                                      {"name": "Page at deepest level", "folder_id": deepest["id"]})[0], 201)
+        other = self.folder("Other root")
+        self.assertEqual(self.request("PATCH", f"/api/dashboard-folders/{root['id']}",
+                                      {"parent_id": other["id"]})[0], 400)
+        self.assertIsNone(self.request("GET", f"/api/dashboard-folders/{root['id']}")[1]["parent_id"])
+        self.assertEqual(self.request("PATCH", f"/api/dashboard-folders/{child['id']}",
+                                      {"parent_id": None})[0], 200)
+        self.assertEqual(self.request("PATCH", f"/api/dashboard-folders/{child['id']}",
+                                      {"parent_id": other["id"]})[0], 200)
+
+    def test_dashboard_folder_validation_and_admin_permissions(self):
+        self.assertEqual(self.request("GET", "/api/dashboard-folders")[0], 401)
+        self.login()
+        folder = self.folder()
+        page = self.dashboard()
+        path = f"/api/dashboard-folders/{folder['id']}"
+        for body in ({"name": ""}, {"name": "x" * 101}, {"name": 1}, {"name": "Bad", "parent_id": []}):
+            self.assertEqual(self.request("POST", "/api/dashboard-folders", body)[0], 400)
+        self.assertEqual(self.request("PATCH", path, {})[0], 400)
+        self.assertEqual(self.request("PATCH", path, {"unexpected": True})[0], 400)
+        self.assertEqual(self.request("PATCH", path, {"name": "No"}, {"X-CSRF-Token": ""})[0], 403)
+        for value, expected in (([], 400), ("0" * 32, 404)):
+            self.assertEqual(self.request("PATCH", path, {"parent_id": value})[0], expected)
+            self.assertEqual(self.request("PATCH", f"/api/dashboards/{page['id']}",
+                                          {"folder_id": value})[0], expected)
+        self.assertEqual(self.request("DELETE", "/api/dashboard-folders/" + "0" * 32)[0], 404)
+        self.assertEqual(self.request("GET", "/api/dashboard-folders/missing")[0], 404)
+        self.assertEqual(self.request("GET", f"/api/dashboards/{page['id']}")[1]["folder_id"], None)
 
     def test_graph_aggregations_raw_and_project_event_isolation(self):
         self.login()

@@ -109,7 +109,7 @@ async function main() {
     await page.locator("#project-form").waitFor({ state: "visible" });
     assert.equal(new URL(page.url()).pathname, "/projects");
     assert.equal(await page.locator('#project-form input[name="secret"]').count(), 0);
-    await page.getByLabel("Project name", { exact: true }).fill("Web-created project");
+    await page.getByLabel("Project name").fill("Web-created project");
     await page.getByRole("button", { name: "Create project", exact: true }).click();
     await page.locator("#credential").waitFor({ state: "visible" });
     const secret = await page.locator("#new-secret").inputValue();
