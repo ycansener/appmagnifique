@@ -107,6 +107,38 @@ Client IDs remain caller-supplied metadata: this blocks the identifier, not a
 verified person, device, or official app installation. It is not a replacement
 for project authentication, registered installation credentials, or rate limits.
 
+### Client status endpoint
+
+Clients can check their status without an admin session:
+
+```http
+GET /v1/clients/status?client_id=device-123
+Authorization: Bearer YOUR_PROJECT_SECRET
+```
+
+HTTPS is required. URL-encode the `client_id` query value. Client IDs use the
+same trimming, case-sensitive matching, and 1-256 character limit as ingestion.
+
+| HTTP status | JSON `status` | Meaning |
+| --- | --- | --- |
+| 200 | `allowed` | This client has accepted telemetry in the authenticated project and is not banned. |
+| 403 | `banned` | The client ID is globally banned, even if it has no history in this project. |
+| 404 | `not_found` | No retained telemetry exists for this client in the authenticated project, and the ID is not banned. |
+
+Client-status results include `client_id` and `status`; `banned` and `not_found`
+results also include `error`.
+For example: `{"client_id":"device-123","status":"allowed"}`. Missing or invalid
+client IDs return **400**; missing, invalid, paused, or removed project credentials
+return **401**. Plain HTTP returns **403** with an HTTPS-required error, not a
+ban status. POST, PATCH, and DELETE return **405**. Responses are not cacheable.
+
+The check is read-only: it neither registers a new client nor stores telemetry.
+A first-time client normally receives **404** and can still submit its first
+event with valid project credentials and an accepted event type. Other projects'
+accepted client histories are not exposed. An allowed status is a point-in-time
+result, not a guarantee of future acceptance; ingestion always rechecks bans,
+credentials, event types, and payloads.
+
 ## Docker
 
 Copy `.env.example` to `.env`, set a strong admin password and project list, then run:

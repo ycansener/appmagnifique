@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add HTTPS and bearer-authenticated `GET /v1/clients/status?client_id=...`,
+  returning 200 for known allowed clients in the authenticated project, 403 for
+  globally banned IDs, and 404 for unknown clients, without storing telemetry.
+
 - Show associated projects in the moderation client table and add a persistent
   project filter for client totals, activity timestamps, and event distributions.
   Keep client bans global while filtering displayed activity.

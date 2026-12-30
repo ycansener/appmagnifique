@@ -674,6 +674,9 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(status, 201)
         self.assertEqual(headers["Strict-Transport-Security"], "max-age=31536000")
         self.assertEqual(self.request("GET", "/api/telemetry")[1]["events"][0]["type"], "tls-event")
+        status, result, _ = self.request("GET", "/v1/clients/status?client_id=client",
+                                         headers={"Authorization": "Bearer " + project["secret"], "X-Forwarded-Proto": ""})
+        self.assertEqual((status, result["status"]), (200, "allowed"))
         with patch.dict(os.environ, {"APPMAGNIFIQUE_TLS_CERT": str(cert),
                                      "APPMAGNIFIQUE_PORT": str(self.server.server_port)}):
             healthcheck()
@@ -693,6 +696,90 @@ class ServerTests(unittest.TestCase):
 
     def graph_data(self, page, panel):
         return self.request("GET", f"/api/dashboards/{page['id']}/panels/{panel['id']}/data")
+
+    def test_client_status_lifecycle_project_scope_and_read_only_checks(self):
+        self.login()
+        first, second = self.project(), self.project("Second")
+        client_id = "client /?&%+#ü"
+        path = "/v1/clients/status?" + urlencode({"client_id": client_id})
+
+        def check(project):
+            return self.request("GET", path, headers={"Authorization": "Bearer " + project["secret"],
+                                                      "Cookie": "", "X-CSRF-Token": ""})
+
+        status, result, headers = check(first)
+        self.assertEqual((status, result["status"]), (404, "not_found"))
+        self.assertEqual(headers["Cache-Control"], "no-store")
+        self.assertEqual(self.ingest(first, {"type": "request", "payload": {}, "client_id": client_id})[0], 201)
+        status, result, _ = check(first)
+        self.assertEqual(status, 200)
+        self.assertEqual(result, {"client_id": client_id, "status": "allowed"})
+        self.assertEqual(check(second)[0], 404)
+        self.request("PATCH", "/api/moderation/client", {"client_id": client_id, "banned": True})
+        self.server.store = Store(self.path)
+        for project in (first, second):
+            status, result, _ = check(project)
+            self.assertEqual((status, result["status"]), (403, "banned"))
+            self.assertIn("banned", result["error"])
+        self.request("PATCH", "/api/moderation/client", {"client_id": client_id, "banned": False})
+        self.assertEqual(check(first)[0], 200)
+        self.assertEqual(check(second)[0], 404)
+        self.request("PATCH", "/api/moderation/client", {"client_id": "unseen", "banned": True})
+        unseen = "/v1/clients/status?client_id=unseen"
+        headers = {"Authorization": "Bearer " + first["secret"]}
+        self.assertEqual(self.request("GET", unseen, headers=headers)[0], 403)
+        self.request("PATCH", "/api/moderation/client", {"client_id": "unseen", "banned": False})
+        self.assertEqual(self.request("GET", unseen, headers=headers)[0], 404)
+        with self.store.connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM telemetry").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM metric_catalogue").fetchone()[0], 0)
+
+    def test_client_status_https_auth_validation_and_secret_rotation(self):
+        self.login()
+        project = self.project()
+        self.ingest(project)
+        path = "/v1/clients/status?client_id=client-123"
+        headers = {"Authorization": "Bearer " + project["secret"]}
+        self.assertEqual(self.request("GET", path)[0], 401)
+        self.assertEqual(self.request("GET", path, headers={"Authorization": "Bearer wrong"})[0], 401)
+        for protocol in ("", "http", "https,http"):
+            status, result, _ = self.request("GET", path, headers={**headers, "X-Forwarded-Proto": protocol})
+            self.assertEqual(status, 403)
+            self.assertIn("HTTPS", result["error"])
+            self.assertNotIn("status", result)
+        for suffix in ("", "?client_id=", "?client_id=%20", "?client_id=" + "a" * 257):
+            self.assertEqual(self.request("GET", "/v1/clients/status" + suffix, headers=headers)[0], 400)
+        normalized = "/v1/clients/status?" + urlencode({"client_id": " client-123 "})
+        self.assertEqual(self.request("GET", normalized, headers=headers)[1]["client_id"], "client-123")
+        for method in ("POST", "PATCH", "DELETE"):
+            self.assertEqual(self.request(method, path, headers=headers)[0], 405)
+        replacement = self.request("POST", f"/api/projects/{project['id']}/secret", {})[1]["secret"]
+        self.assertEqual(self.request("GET", path, headers=headers)[0], 401)
+        headers = {"Authorization": "Bearer " + replacement}
+        self.assertEqual(self.request("GET", path, headers=headers)[0], 200)
+        self.request("PATCH", f"/api/projects/{project['id']}", {"enabled": False})
+        self.assertEqual(self.request("GET", path, headers=headers)[0], 401)
+        self.request("PATCH", f"/api/projects/{project['id']}", {"enabled": True})
+        self.assertEqual(self.request("GET", path, headers=headers)[0], 200)
+        self.request("DELETE", f"/api/projects/{project['id']}")
+        self.assertEqual(self.request("GET", path, headers=headers)[0], 401)
+
+    def test_client_status_environment_credentials_remain_authoritative(self):
+        self.login()
+        project = self.project("Status app")
+        self.ingest(project)
+        path = "/v1/clients/status?client_id=client-123"
+        secret = "environment-status-project-secret"
+        self.server.project_credentials = self.store.sync_projects({"Status app": secret})
+        self.assertEqual(self.request("GET", path, headers={"Authorization": "Bearer " + project["secret"]})[0], 401)
+        self.assertEqual(self.request("GET", path, headers={"Authorization": "Bearer " + secret})[0], 200)
+        with self.store.connect() as db:
+            digest = hashlib.sha256(b"unconfigured-database-secret").hexdigest()
+            db.execute("UPDATE projects SET secret_hash = ? WHERE id = ?", (digest, project["id"]))
+        self.assertEqual(self.request("GET", path, headers={"Authorization": "Bearer unconfigured-database-secret"})[0], 401)
+        self.assertEqual(self.request("GET", path, headers={"Authorization": "Bearer " + secret})[0], 200)
+        self.server.project_credentials = self.store.sync_projects({})
+        self.assertEqual(self.request("GET", path, headers={"Authorization": "Bearer " + secret})[0], 401)
 
     def test_moderation_client_totals_distribution_search_and_pagination(self):
         self.login()

@@ -93,6 +93,8 @@ class Store:
                     db.execute(f"ALTER TABLE telemetry ADD COLUMN {column} TEXT")
             db.execute("""CREATE INDEX IF NOT EXISTS telemetry_client
                           ON telemetry(client_id, type, received_at)""")
+            db.execute("""CREATE INDEX IF NOT EXISTS telemetry_project_client
+                          ON telemetry(project_id, client_id)""")
             if "event_id" not in columns:
                 db.execute("ALTER TABLE telemetry ADD COLUMN event_id TEXT")
             db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS telemetry_event_id
@@ -367,6 +369,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, (STATIC / file).read_bytes(), content_type=content_type)
         if method == "POST" and path == "/api/login":
             return self.login()
+        if path == "/v1/clients/status":
+            if method != "GET":
+                raise APIError(405, "Use GET to check client status.")
+            return self.client_status(parse_qs(parsed.query))
         if method == "POST" and path == "/v1/telemetry":
             return self.ingest()
         if method == "POST" and path == "/v1/telemetry/batch":
@@ -656,34 +662,56 @@ class Handler(BaseHTTPRequestHandler):
                 result = {"ok": True}
         self.reply(200, result)
 
-    def ingest(self, project_id=None, *, batch=False):
-        if not self.is_https():
-            raise APIError(403, "HTTPS is required for telemetry ingestion. Do not retry over HTTP.")
+    def authenticated_project(self, db, project_id=None):
         authorization = self.headers.get("Authorization", "")
         supplied = authorization[7:] if authorization.startswith("Bearer ") else ""
         digest = secret_hash(supplied)
+        managed = self.server.project_credentials
+        if project_id is None and managed is not None:
+            matches = [key for key, expected in managed.items() if hmac.compare_digest(digest, expected)]
+            project_id = matches[0] if len(matches) == 1 else ""
+        if project_id is None:
+            matches = db.execute("SELECT id, secret_hash, enabled FROM projects WHERE secret_hash = ? LIMIT 2",
+                                 (digest,)).fetchall()
+            project = matches[0] if len(matches) == 1 else None
+        else:
+            project = db.execute("SELECT id, secret_hash, enabled FROM projects WHERE id = ?", (project_id,)).fetchone()
+            if project is None:
+                matches = db.execute("SELECT id, secret_hash, enabled FROM projects WHERE name = ?", (project_id,)).fetchall()
+                project = matches[0] if len(matches) == 1 else None
+        expected = (managed.get(project["id"], "0" * 64) if managed is not None
+                    else project["secret_hash"]) if project else "0" * 64
+        valid = bool(supplied) and hmac.compare_digest(digest, expected)
+        if not project or not valid or not project["enabled"] or (managed is not None and project["id"] not in managed):
+            raise APIError(401, "Unknown, disabled, or unauthorized project.")
+        return project["id"]
+
+    def client_status(self, query):
+        if not self.is_https():
+            raise APIError(403, "HTTPS is required for client status requests. Do not retry over HTTP.")
+        with self.server.store.connect() as db:
+            db.execute("BEGIN")
+            project_id = self.authenticated_project(db)
+            client_id = self.validate_client_id(query.get("client_id", [""])[0])
+            if db.execute("SELECT 1 FROM client_bans WHERE client_id = ?", (client_id,)).fetchone():
+                status, state, error = 403, "banned", "This client_id is banned from telemetry ingestion."
+            elif db.execute("SELECT 1 FROM telemetry WHERE project_id = ? AND client_id = ? LIMIT 1",
+                            (project_id, client_id)).fetchone():
+                status, state, error = 200, "allowed", None
+            else:
+                status, state, error = 404, "not_found", "Client not found in this project."
+        result = {"client_id": client_id, "status": state}
+        if error:
+            result["error"] = error
+        self.reply(status, result)
+
+    def ingest(self, project_id=None, *, batch=False):
+        if not self.is_https():
+            raise APIError(403, "HTTPS is required for telemetry ingestion. Do not retry over HTTP.")
         with self.server.store.connect() as db:
             # Hold a write transaction so disabling/deleting/rotating cannot race an insert.
             db.execute("BEGIN IMMEDIATE")
-            managed = self.server.project_credentials
-            if project_id is None and managed is not None:
-                matches = [key for key, expected in managed.items() if hmac.compare_digest(digest, expected)]
-                project_id = matches[0] if len(matches) == 1 else ""
-            if project_id is None:
-                matches = db.execute("SELECT id, secret_hash, enabled FROM projects WHERE secret_hash = ? LIMIT 2",
-                                     (digest,)).fetchall()
-                project = matches[0] if len(matches) == 1 else None
-            else:
-                project = db.execute("SELECT id, secret_hash, enabled FROM projects WHERE id = ?", (project_id,)).fetchone()
-                if project is None:
-                    matches = db.execute("SELECT id, secret_hash, enabled FROM projects WHERE name = ?", (project_id,)).fetchall()
-                    project = matches[0] if len(matches) == 1 else None
-            expected = (managed.get(project["id"], "0" * 64) if managed is not None
-                        else project["secret_hash"]) if project else "0" * 64
-            valid = bool(supplied) and hmac.compare_digest(digest, expected)
-            if not project or not valid or not project["enabled"] or (managed is not None and project["id"] not in managed):
-                raise APIError(401, "Unknown, disabled, or unauthorized project.")
-            project_id = project["id"]
+            project_id = self.authenticated_project(db, project_id)
             data = self.body()
             allowed = json.loads(db.execute("SELECT allowed_event_types FROM projects WHERE id = ?",
                                            (project_id,)).fetchone()["allowed_event_types"])
