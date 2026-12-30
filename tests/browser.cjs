@@ -112,9 +112,29 @@ async function main() {
     assert.ok(requestedPaths.includes("/vendor/adminlte.min.css"));
     assert.ok(requestedPaths.includes("/vendor/adminlte.min.js"));
     await expectPage("projects");
+    const expectLayout = async (desktop) => {
+      await page.waitForFunction((desktop) => {
+        const bounds = (selector) => document.querySelector(selector).getBoundingClientRect();
+        const header = bounds(".app-header"), main = bounds(".app-main");
+        const sidebar = bounds("#app-sidebar"), brand = bounds(".sidebar-brand");
+        return Math.abs(header.left - main.left) < 1
+          && Math.abs(header.bottom - main.top) < 1
+          && Math.abs(header.height - brand.height) < 1
+          && (!desktop || Math.abs(sidebar.right - main.left) < 1);
+      }, desktop);
+      assert.ok(await page.evaluate(() => {
+        const title = document.querySelector("#page-title").getBoundingClientRect();
+        const metrics = document.querySelector(".metrics").getBoundingClientRect();
+        const link = document.querySelector("#portal-nav .active");
+        return Math.abs(title.left - metrics.left) < 1
+          && getComputedStyle(link.querySelector("p")).color === getComputedStyle(link).color;
+      }), "Page title must align with content and sidebar labels must inherit navigation contrast");
+    };
+    await expectLayout(true);
     assert.ok(!requestedPaths.includes("/api/telemetry"));
     assert.ok(!requestedPaths.includes("/api/dashboards"));
     await page.setViewportSize({ width: 320, height: 700 });
+    await expectLayout(false);
     await page.getByRole("button", { name: "Toggle navigation", exact: true }).click();
     await page.waitForFunction(() => document.body.classList.contains("sidebar-open"));
     assert.ok(await page.evaluate(() => [...document.querySelectorAll("#portal-nav a")].every((link) => {
@@ -123,6 +143,20 @@ async function main() {
     })));
     await page.getByRole("button", { name: "Close navigation", exact: true }).click();
     await page.setViewportSize({ width: 1280, height: 720 });
+    await expectLayout(true);
+    await page.getByRole("button", { name: "Toggle navigation", exact: true }).click();
+    await page.waitForFunction(() => document.body.classList.contains("sidebar-collapse"));
+    await expectLayout(false);
+    await page.waitForFunction(() => document.querySelector(".app-main").getBoundingClientRect().left < 1);
+    assert.equal(await page.locator("#sidebar-toggle").getAttribute("aria-expanded"), "false");
+    await page.reload();
+    await expectPage("projects");
+    await page.waitForFunction(() => document.querySelector(".app-main").getBoundingClientRect().left < 1);
+    assert.equal(await page.locator("#sidebar-toggle").getAttribute("aria-expanded"), "false");
+    await page.getByRole("button", { name: "Toggle navigation", exact: true }).click();
+    await page.waitForFunction(() => !document.body.classList.contains("sidebar-collapse"));
+    await expectLayout(true);
+    assert.equal(await page.locator("#sidebar-toggle").getAttribute("aria-expanded"), "true");
     assert.equal(await page.locator("#project-form").isVisible(), false);
     assert.equal(await page.getByRole("button", { name: "Rotate secret", exact: true }).count(), 0);
     const endpoint = `${base}/v1/telemetry`;

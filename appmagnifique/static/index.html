@@ -21,13 +21,13 @@
   <header class="app-header navbar navbar-expand bg-body shadow-sm">
     <div class="container-fluid">
       <div class="header-brand">
-        <button id="sidebar-toggle" class="btn btn-link nav-link" data-lte-toggle="sidebar" aria-label="Toggle navigation" aria-controls="app-sidebar" aria-expanded="false" hidden><i class="bi bi-list" aria-hidden="true"></i></button>
+        <button id="sidebar-toggle" class="btn btn-link nav-link" data-lte-toggle="sidebar" aria-label="Toggle navigation" title="Collapse or expand sidebar" aria-controls="app-sidebar" aria-expanded="false" hidden><i class="bi bi-list" aria-hidden="true"></i></button>
         <a href="/" class="brand"><img class="brand-logo" src="/logo.svg" alt="appmagnifique" width="205" height="40"><span>Telemetry, under your control.</span></a>
       </div>
       <button id="logout" class="btn btn-outline-secondary btn-sm" hidden><i class="bi bi-box-arrow-right" aria-hidden="true"></i> Sign out</button>
     </div>
   </header>
-  <aside id="app-sidebar" class="app-sidebar bg-dark shadow" data-bs-theme="dark" hidden>
+  <aside id="app-sidebar" class="app-sidebar bg-dark shadow" data-bs-theme="dark" data-enable-persistence="true" hidden>
     <div class="sidebar-brand">
       <a href="/" class="brand-link"><img src="/icon.svg" width="30" height="30" alt=""><span class="brand-text fw-semibold">magnifique</span></a>
       <button class="btn btn-link text-white d-lg-none" data-lte-toggle="sidebar" aria-label="Close navigation" aria-controls="app-sidebar"><i class="bi bi-x-lg" aria-hidden="true"></i></button>

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Align sidebar and header heights and page headings with the main content.
+  Improve sidebar text contrast and toggle sizing, and remember desktop sidebar
+  collapse preferences across page loads.
+
 - Restyle the portal with AdminLTE 4.10.6, Bootstrap 5, locally bundled icons,
   a responsive collapsible sidebar, summary widgets, cards, and form controls.
   Include license notices and a repeatable `npm run vendor` asset update command.

@@ -243,6 +243,7 @@ async function showPortal() {
   $("sidebar-toggle").hidden = false;
   $("dashboard-explorer").hidden = portalPage !== "dashboards";
   document.body.classList.remove("auth-screen");
+  adminlte.PushMenu.getOrCreateInstance($("app-sidebar")).init();
   await refresh(true);
 }
 
