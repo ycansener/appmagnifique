@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Make the entire sidebar follow the selected light/dark theme, including
+  navigation, controls, folder trees, selection highlights, and borders.
+
 - Add a persistent sidebar dark-theme toggle, restoring the browser preference
   before styles load and applying themed colors to forms, charts, tables,
   dialogs, event payloads, and sign-in branding.

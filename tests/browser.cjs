@@ -117,19 +117,24 @@ async function main() {
       card: getComputedStyle(document.querySelector("#projects-page .card")).backgroundColor,
       input: getComputedStyle(document.querySelector("#projects textarea")).backgroundColor,
       heading: getComputedStyle(document.querySelector("#page-title")).color,
+      sidebar: getComputedStyle(document.querySelector("#app-sidebar")).backgroundColor,
+      sidebarText: getComputedStyle(document.querySelector("#app-sidebar")).color,
     }));
     const lightPalette = await palette();
     const themeToggle = page.getByRole("button", { name: "Dark theme", exact: true });
     await themeToggle.click();
     assert.equal(await themeToggle.getAttribute("aria-pressed"), "true");
     const darkPalette = await palette();
-    for (const component of ["body", "card", "input", "heading"]) {
+    for (const component of ["body", "card", "input", "heading", "sidebar", "sidebarText"]) {
       assert.notEqual(darkPalette[component], lightPalette[component], `${component} should use the selected palette`);
     }
+    assert.equal(lightPalette.sidebar, lightPalette.card);
+    assert.equal(darkPalette.sidebar, darkPalette.card);
     await page.reload();
     await expectPage("projects");
     assert.equal(await page.locator("html").getAttribute("data-bs-theme"), "dark");
     assert.equal(await themeToggle.getAttribute("aria-pressed"), "true");
+    assert.equal(await page.locator("#app-sidebar").evaluate((sidebar) => getComputedStyle(sidebar).backgroundColor), darkPalette.sidebar);
     const expectLayout = async () => {
       await page.waitForFunction(() => {
         const bounds = (selector) => document.querySelector(selector).getBoundingClientRect();
@@ -292,6 +297,17 @@ async function main() {
       grid: getComputedStyle(document.querySelector(".chart-svg line")).stroke,
       label: getComputedStyle(document.querySelector(".chart-label")).fill,
     }));
+    const explorerPalette = () => page.evaluate(() => {
+      const style = (selector) => getComputedStyle(document.querySelector(selector));
+      return {
+        folder: style("#dashboard-tree summary").color,
+        label: style("#folder-form label").color,
+        help: style("#folder-location").color,
+        selection: style("#dashboard-tree .selected-folder").backgroundColor,
+        border: style(".sidebar-actions").borderTopColor,
+      };
+    });
+    const darkExplorer = await explorerPalette();
     const darkCharts = await chartPalette();
     assert.equal(darkCharts.table, darkPalette.card);
     await themeToggle.click();
@@ -299,9 +315,14 @@ async function main() {
     assert.equal(await page.locator("#page-title").evaluate((heading) => getComputedStyle(heading).color), lightPalette.heading);
     const lightCharts = await chartPalette();
     for (const component of ["table", "grid", "label"]) assert.notEqual(darkCharts[component], lightCharts[component]);
+    const lightExplorer = await explorerPalette();
+    for (const component of Object.keys(darkExplorer)) {
+      assert.notEqual(darkExplorer[component], lightExplorer[component], `Sidebar ${component} should use the selected palette`);
+    }
     await page.reload();
     await page.waitForFunction(() => document.querySelectorAll(".graph-note").length === 6);
     assert.equal(await page.locator("html").getAttribute("data-bs-theme"), "light");
+    assert.equal(await page.locator("#app-sidebar").evaluate((sidebar) => getComputedStyle(sidebar).backgroundColor), lightPalette.sidebar);
     await themeToggle.click();
     const lineCard = page.locator(".graph-panel").filter({ has: page.getByRole("heading", { name: "line duration", exact: true }) });
     assert.ok((await lineCard.locator(".graph-note").textContent()).includes("1 missing/invalid"));

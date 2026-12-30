@@ -19,10 +19,10 @@
 </head>
 <body class="layout-fixed sidebar-expand-lg sidebar-mini sidebar-without-hover bg-body-tertiary auth-screen">
   <div class="app-wrapper">
-  <aside id="app-sidebar" class="app-sidebar bg-dark shadow" data-bs-theme="dark" data-enable-persistence="true" hidden>
+  <aside id="app-sidebar" class="app-sidebar bg-body shadow" data-enable-persistence="true" hidden>
     <div class="sidebar-brand">
       <a href="/" class="brand-link"><img src="/icon.svg" width="30" height="30" alt=""><span class="brand-text fw-semibold">magnifique</span></a>
-      <button id="sidebar-toggle" class="btn btn-outline-light" data-lte-toggle="sidebar" aria-label="Toggle navigation" title="Collapse or expand sidebar" aria-controls="app-sidebar" aria-expanded="false" hidden><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+      <button id="sidebar-toggle" class="btn btn-outline-secondary" data-lte-toggle="sidebar" aria-label="Toggle navigation" title="Collapse or expand sidebar" aria-controls="app-sidebar" aria-expanded="false" hidden><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
     </div>
     <div class="sidebar-wrapper">
       <p class="nav-header">WORKSPACE</p>
@@ -35,7 +35,7 @@
       </nav>
       <section id="dashboard-explorer" class="dashboard-sidebar" aria-label="Dashboard explorer" hidden>
         <h2 class="nav-header">PAGES AND FOLDERS</h2>
-        <button id="dashboard-root" class="btn btn-outline-light btn-sm" type="button"><i class="bi bi-folder2-open" aria-hidden="true"></i> All dashboards</button>
+        <button id="dashboard-root" class="btn btn-outline-secondary btn-sm" type="button"><i class="bi bi-folder2-open" aria-hidden="true"></i> All dashboards</button>
         <nav id="dashboard-tree" aria-label="Dashboard pages"></nav>
         <p id="folder-location" class="muted">New items in: All dashboards</p>
         <form id="folder-form" class="explorer-form"><label>New folder name<input id="folder-name" maxlength="100" placeholder="e.g. My project" required></label><button>Create folder</button></form>
@@ -48,8 +48,8 @@
       </section>
     </div>
     <div class="sidebar-actions">
-      <button id="theme-toggle" class="btn btn-outline-light" aria-label="Dark theme" aria-pressed="false" title="Toggle dark theme"><i class="bi bi-circle-half" aria-hidden="true"></i><span class="sidebar-label">Dark theme</span></button>
-      <button id="logout" class="btn btn-outline-light" aria-label="Sign out" title="Sign out" hidden><i class="bi bi-box-arrow-right" aria-hidden="true"></i><span class="sidebar-label">Sign out</span></button>
+      <button id="theme-toggle" class="btn btn-outline-secondary" aria-label="Dark theme" aria-pressed="false" title="Toggle dark theme"><i class="bi bi-circle-half" aria-hidden="true"></i><span class="sidebar-label">Dark theme</span></button>
+      <button id="logout" class="btn btn-outline-secondary" aria-label="Sign out" title="Sign out" hidden><i class="bi bi-box-arrow-right" aria-hidden="true"></i><span class="sidebar-label">Sign out</span></button>
     </div>
   </aside>
   <main class="app-main">
