@@ -89,6 +89,20 @@ def initialize(db):
     if "folder_id" not in {row["name"] for row in db.execute("PRAGMA table_info(dashboards)")}:
         db.execute("ALTER TABLE dashboards ADD COLUMN folder_id TEXT REFERENCES dashboard_folders(id) ON DELETE SET NULL")
     db.execute("CREATE INDEX IF NOT EXISTS dashboards_folder ON dashboards(folder_id)")
+    for table in ("dashboards", "dashboard_folders"):
+        if "position" not in {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}:
+            db.execute(f"ALTER TABLE {table} ADD COLUMN position INTEGER NOT NULL DEFAULT 0")
+    if not db.execute("SELECT 1 FROM schema_migrations WHERE name = 'dashboard_order_v1'").fetchone():
+        rows = db.execute("""SELECT id, parent_id, name, 'folder' AS kind FROM dashboard_folders
+            UNION ALL SELECT id, folder_id AS parent_id, name, 'page' AS kind FROM dashboards
+            ORDER BY parent_id, kind, name COLLATE NOCASE, id""").fetchall()
+        positions = {}
+        for row in rows:
+            position = positions.get(row["parent_id"], 0)
+            table = "dashboard_folders" if row["kind"] == "folder" else "dashboards"
+            db.execute(f"UPDATE {table} SET position = ? WHERE id = ?", (position, row["id"]))
+            positions[row["parent_id"]] = position + 1
+        db.execute("INSERT INTO schema_migrations VALUES ('dashboard_order_v1')")
     if not db.execute("SELECT 1 FROM schema_migrations WHERE name = 'metric_catalogue_v1'").fetchone():
         for row in db.execute("SELECT project_id, type, payload FROM telemetry"):
             record_metrics(db, row["project_id"], row["type"], json.loads(row["payload"]))
@@ -257,8 +271,8 @@ def page(db, dashboard_id):
 def create_page(db, data):
     dashboard_id = secrets.token_hex(16)
     folder_id = validate_folder_parent(db, data.get("folder_id"))
-    db.execute("INSERT INTO dashboards (id, name, created_at, folder_id) VALUES (?, ?, ?, ?)",
-               (dashboard_id, name(data.get("name")), timestamp(), folder_id))
+    db.execute("INSERT INTO dashboards (id, name, created_at, folder_id, position) VALUES (?, ?, ?, ?, ?)",
+               (dashboard_id, name(data.get("name")), timestamp(), folder_id, next_position(db, folder_id)))
     return page(db, dashboard_id)
 
 
@@ -268,7 +282,9 @@ def update_page(db, dashboard_id, data):
         raise DashboardError(400, "Provide name, panel_order, and/or folder_id.")
     if "folder_id" in data:
         folder_id = validate_folder_parent(db, data["folder_id"])
-        db.execute("UPDATE dashboards SET folder_id = ? WHERE id = ?", (folder_id, dashboard_id))
+        if folder_id != current["folder_id"]:
+            db.execute("UPDATE dashboards SET folder_id = ?, position = ? WHERE id = ?",
+                       (folder_id, next_position(db, folder_id), dashboard_id))
     if "name" in data:
         db.execute("UPDATE dashboards SET name = ? WHERE id = ?", (name(data["name"]), dashboard_id))
     if "panel_order" in data:
@@ -282,7 +298,39 @@ def update_page(db, dashboard_id, data):
 
 
 def folders(db):
-    return [dict(row) for row in db.execute("SELECT * FROM dashboard_folders ORDER BY name COLLATE NOCASE, id")]
+    return [dict(row) for row in db.execute("SELECT * FROM dashboard_folders ORDER BY position, id")]
+
+
+def library_items(db, parent_id):
+    return [dict(row) for row in db.execute("""
+        SELECT id, 'folder' AS kind, position FROM dashboard_folders WHERE parent_id IS ?
+        UNION ALL SELECT id, 'page' AS kind, position FROM dashboards WHERE folder_id IS ?
+        ORDER BY position, kind, id""", (parent_id, parent_id))]
+
+
+def next_position(db, parent_id):
+    items = library_items(db, parent_id)
+    return max((item["position"] for item in items), default=-1) + 1
+
+
+def reorder_library(db, data):
+    if set(data) != {"parent_id", "items"}:
+        raise DashboardError(400, "Provide parent_id and the complete ordered items list.")
+    parent_id = validate_folder_parent(db, data["parent_id"])
+    items = data["items"]
+    if not isinstance(items, list) or any(
+            not isinstance(item, dict) or set(item) != {"kind", "id"}
+            or item["kind"] not in ("folder", "page") or not isinstance(item["id"], str)
+            for item in items):
+        raise DashboardError(400, "items must contain folder/page kind and ID pairs.")
+    expected = {(item["kind"], item["id"]) for item in library_items(db, parent_id)}
+    actual = [(item["kind"], item["id"]) for item in items]
+    if len(actual) != len(expected) or set(actual) != expected:
+        raise DashboardError(409, "The folder contents changed. Refresh and reorder every item exactly once.")
+    for position, item in enumerate(items):
+        table = "dashboard_folders" if item["kind"] == "folder" else "dashboards"
+        db.execute(f"UPDATE {table} SET position = ? WHERE id = ?", (position, item["id"]))
+    return {"ok": True}
 
 
 def folder(db, folder_id):
@@ -318,18 +366,20 @@ def validate_folder_parent(db, parent_id, moving=None, *, new_folder=False):
 def create_folder(db, data):
     folder_id = secrets.token_hex(16)
     parent_id = validate_folder_parent(db, data.get("parent_id"), new_folder=True)
-    db.execute("INSERT INTO dashboard_folders (id, name, parent_id, created_at) VALUES (?, ?, ?, ?)",
-               (folder_id, name(data.get("name")), parent_id, timestamp()))
+    db.execute("INSERT INTO dashboard_folders (id, name, parent_id, created_at, position) VALUES (?, ?, ?, ?, ?)",
+               (folder_id, name(data.get("name")), parent_id, timestamp(), next_position(db, parent_id)))
     return folder(db, folder_id)
 
 
 def update_folder(db, folder_id, data):
-    folder(db, folder_id)
+    current = folder(db, folder_id)
     if not data or set(data) - {"name", "parent_id"}:
         raise DashboardError(400, "Provide name and/or parent_id.")
     if "parent_id" in data:
         parent_id = validate_folder_parent(db, data["parent_id"], moving=folder_id)
-        db.execute("UPDATE dashboard_folders SET parent_id = ? WHERE id = ?", (parent_id, folder_id))
+        if parent_id != current["parent_id"]:
+            db.execute("UPDATE dashboard_folders SET parent_id = ?, position = ? WHERE id = ?",
+                       (parent_id, next_position(db, parent_id), folder_id))
     if "name" in data:
         db.execute("UPDATE dashboard_folders SET name = ? WHERE id = ?", (name(data["name"]), folder_id))
     return folder(db, folder_id)

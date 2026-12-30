@@ -442,9 +442,65 @@ async function main() {
     await library.waitFor({ state: "hidden" });
     await page.waitForFunction(() => ![...document.querySelectorAll("#dashboard-tree summary")].some((item) => item.textContent === "Production"));
     assert.equal(await page.getByRole("button", { name: "Edit folder Production", exact: true }).count(), 0);
+
+    await page.getByRole("button", { name: "All dashboards", exact: true }).click();
+    await createLibraryItem("folder", "Ordering folder");
+    await createLibraryItem("page", "Ordering page one");
+    await createLibraryItem("page", "Ordering page two");
+    await createLibraryItem("folder", "Ordering nested");
+    await page.getByRole("button", { name: "All dashboards", exact: true }).click();
+    await createLibraryItem("page", "Ordering root page");
+    const rootOrder = () => page.locator("#dashboard-tree > ul > li").evaluateAll((rows) =>
+      rows.map((row) => row.querySelector(":scope > details > summary > .explorer-name, :scope > a").textContent));
+    const nestedOrder = () => tree.locator("details").filter({
+      has: page.locator("summary").filter({ hasText: /^Ordering folder$/ }),
+    }).locator(":scope > ul > li").evaluateAll((rows) =>
+      rows.map((row) => row.querySelector(":scope > details > summary > .explorer-name, :scope > a").textContent));
+    const initialRootOrder = await rootOrder();
+    const reorderedRoot = [...initialRootOrder];
+    const rootIndex = reorderedRoot.indexOf("Ordering root page");
+    [reorderedRoot[rootIndex - 1], reorderedRoot[rootIndex]] = [reorderedRoot[rootIndex], reorderedRoot[rootIndex - 1]];
+    const saveOrder = async (action) => {
+      const saved = page.waitForResponse((response) =>
+        new URL(response.url()).pathname === "/api/dashboards/order" && response.request().method() === "PATCH");
+      await action();
+      assert.equal((await saved).status(), 200);
+      await page.waitForFunction(() => !document.getElementById("reorder-library").disabled);
+    };
+    await page.getByRole("button", { name: "Reorder pages and folders", exact: true }).click();
+    assert.equal(await page.locator("#reorder-library").getAttribute("aria-pressed"), "true");
+    await saveOrder(() => tree.getByRole("button", { name: "Move page Ordering root page up", exact: true }).click());
+    assert.deepEqual(await rootOrder(), reorderedRoot);
+    const moveNested = tree.getByRole("button", { name: "Move page Ordering page two up", exact: true });
+    await moveNested.focus();
+    await saveOrder(() => moveNested.press("Enter"));
+    assert.deepEqual(await nestedOrder(), ["Ordering page two", "Ordering page one", "Ordering nested"]);
+    assert.equal(await tree.getByRole("button", { name: "Move page Ordering page two up", exact: true }).isDisabled(), true);
+    assert.equal(await tree.getByRole("button", { name: "Drag page Ordering page two to reorder", exact: true }).evaluate(
+      (control) => control === document.activeElement), true);
+    await saveOrder(() => tree.getByRole("button", { name: "Drag folder Ordering nested to reorder", exact: true })
+      .dragTo(tree.getByRole("link", { name: "Ordering page two", exact: true }), { targetPosition: { x: 10, y: 2 } }));
+    assert.deepEqual(await nestedOrder(), ["Ordering nested", "Ordering page two", "Ordering page one"]);
+    await page.route("**/api/dashboards/order", (route) => route.fulfill({
+      status: 409, contentType: "application/json", body: '{"error":"Ordering changed in another tab."}',
+    }), { times: 1 });
+    await tree.getByRole("button", { name: "Move page Ordering root page down", exact: true }).click();
+    await page.getByText("Ordering changed in another tab.", { exact: true }).waitFor();
+    assert.deepEqual(await rootOrder(), reorderedRoot);
+    await page.reload();
+    await tree.getByRole("link", { name: "Ordering root page", exact: true }).waitFor();
+    assert.deepEqual(await rootOrder(), reorderedRoot);
+    assert.deepEqual(await nestedOrder(), ["Ordering nested", "Ordering page two", "Ordering page one"]);
+    assert.equal(await page.locator("#reorder-library").getAttribute("aria-pressed"), "false");
+    await tree.getByRole("link", { name: "Browser dashboard", exact: true }).click();
+    await page.waitForFunction(() => document.querySelectorAll(".graph-note").length === 6);
     await page.setViewportSize({ width: 320, height: 700 });
     await page.getByRole("button", { name: "Open navigation", exact: true }).click();
     await page.waitForFunction(() => document.querySelector("#app-sidebar").getBoundingClientRect().left >= 0);
+    await page.getByRole("button", { name: "Reorder pages and folders", exact: true }).click();
+    assert.equal(await tree.getByRole("button", { name: "Move page Ordering root page down", exact: true }).isVisible(), true);
+    assert.ok(await tree.evaluate((nav) => nav.scrollWidth <= nav.clientWidth));
+    await page.getByRole("button", { name: "Finish reordering pages and folders", exact: true }).click();
     await tree.getByRole("button", { name: "Move page Browser dashboard", exact: true }).click();
     assert.ok(await library.evaluate((dialog) => {
       const bounds = dialog.getBoundingClientRect();

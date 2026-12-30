@@ -487,6 +487,15 @@ to organize views by project, environment, purpose, or any combination; folders
 do not limit which projects a graph can query. Folders can be nested up to
 20 levels and expanded or collapsed in the explorer.
 
+Click the **Reorder pages and folders** (up/down arrows) icon in the library
+heading to arrange items. Drag a grip above or below a sibling, or use its
+**Move up / Move down** icon buttons (also usable with the keyboard or on touch
+screens). Pages and folders can be mixed in any order at the root and within
+each folder. Changes save automatically in SQLite and survive reloads and
+restarts. Click the checkmark when finished. New items and items moved from
+another folder are appended; renaming an item does not change its position.
+Use the move/settings dialogs below to change an item's destination folder.
+
 To move a page, click the **folder-arrow icon beside its name** in the explorer,
 or **Move page** in the page toolbar. The dialog shows the current location;
 choose a **Destination folder** and confirm with the folder-check icon.

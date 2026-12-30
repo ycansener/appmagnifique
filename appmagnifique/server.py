@@ -401,6 +401,13 @@ class Handler(BaseHTTPRequestHandler):
             with self.server.store.connect() as db:
                 result = dashboards.catalogue(db, event_types[1])
             return self.reply(200, result)
+        if path == "/api/dashboards/order":
+            if method != "PATCH":
+                raise APIError(405, "Use PATCH to reorder dashboard pages and folders.")
+            with self.server.store.connect() as db:
+                db.execute("BEGIN IMMEDIATE")
+                result = dashboards.reorder_library(db, self.body())
+            return self.reply(200, result)
         if path == "/api/dashboards" or path.startswith("/api/dashboards/"):
             return self.dashboard_route(path)
         if path == "/api/dashboard-folders" or path.startswith("/api/dashboard-folders/"):
@@ -529,7 +536,7 @@ class Handler(BaseHTTPRequestHandler):
                     result = {"dashboards": [dict(row) for row in db.execute(
                         """SELECT d.*, COUNT(p.id) AS panel_count FROM dashboards d
                         LEFT JOIN dashboard_panels p ON p.dashboard_id = d.id
-                        GROUP BY d.id ORDER BY d.created_at, d.id""")],
+                        GROUP BY d.id ORDER BY d.position, d.id""")],
                               "folders": dashboards.folders(db)}
                 elif method == "POST":
                     result, status = dashboards.create_page(db, self.body()), 201

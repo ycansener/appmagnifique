@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Reorder dashboard pages and folders together at every hierarchy level using
+  drag handles or accessible up/down buttons. Save sibling order in SQLite,
+  preserve it through renames/restarts, and append new or moved items.
+
 - Add HTTPS and bearer-authenticated `GET /v1/clients/status?client_id=...`,
   returning 200 for known allowed clients in the authenticated project, 403 for
   globally banned IDs, and 404 for unknown clients, without storing telemetry.

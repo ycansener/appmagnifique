@@ -12,6 +12,9 @@ const collapsedFolders = new Set();
 const panelForm = $("panel-form");
 let libraryEditor = null;
 let libraryBusy = false;
+let arrangingLibrary = false;
+let libraryOrderBusy = false;
+let libraryDrag = null;
 
 function resetDashboards() {
   dashboardPage = null;
@@ -25,6 +28,9 @@ function resetDashboards() {
   selectedDashboardId = "";
   selectedFolderId = null;
   collapsedFolders.clear();
+  arrangingLibrary = false;
+  libraryOrderBusy = false;
+  libraryDrag = null;
   $("dashboard-tree").replaceChildren();
   $("dashboard-page-name").textContent = "Dashboard pages";
   $("dashboard-page-path").textContent = "Choose a page or create one in the explorer.";
@@ -66,13 +72,110 @@ function updateFolderControls() {
   for (const summary of $("dashboard-tree").querySelectorAll("[data-folder-id]")) {
     summary.classList.toggle("selected-folder", summary.dataset.folderId === selectedFolderId);
   }
+  $("reorder-library").setAttribute("aria-pressed", String(arrangingLibrary));
+  $("reorder-library").disabled = libraryOrderBusy;
+  iconControl($("reorder-library"), arrangingLibrary ? "check-lg" : "arrow-down-up",
+    arrangingLibrary ? "Finish reordering pages and folders" : "Reorder pages and folders");
+  $("library-order-help").hidden = !arrangingLibrary;
+  $("dashboard-tree").classList.toggle("reordering", arrangingLibrary);
 }
 
-function renderDashboardTree() {
+function libraryChildren(parentId) {
+  return [
+    ...dashboardFolders.filter((item) => item.parent_id === parentId).map((item) => ({ ...item, kind: "folder" })),
+    ...dashboardPages.filter((item) => item.folder_id === parentId).map((item) => ({ ...item, kind: "page" })),
+  ].sort((a, b) => a.position - b.position || a.kind.localeCompare(b.kind) || a.id.localeCompare(b.id));
+}
+
+async function saveLibraryOrder(parentId, items, focused = document.activeElement?.dataset.orderFocus) {
+  if (libraryOrderBusy) return;
+  libraryOrderBusy = true;
+  libraryDrag = null;
+  renderDashboardTree();
+  try {
+    await api("/api/dashboards/order", "PATCH", {
+      parent_id: parentId, items: items.map(({ kind, id }) => ({ kind, id })),
+    });
+    items.forEach((item, position) => {
+      const saved = (item.kind === "folder" ? dashboardFolders : dashboardPages).find((entry) => entry.id === item.id);
+      if (saved) saved.position = position;
+    });
+    message("Dashboard library order saved.", "success");
+  } catch (error) {
+    await loadDashboards();
+    throw error;
+  } finally {
+    libraryOrderBusy = false;
+    renderDashboardTree(focused);
+  }
+}
+
+function clearLibraryDrop() {
+  for (const row of $("dashboard-tree").querySelectorAll(".drop-before, .drop-after")) {
+    row.classList.remove("drop-before", "drop-after");
+  }
+}
+
+function libraryOrderControls(row, item, parentId, siblings) {
+  const index = siblings.findIndex((entry) => entry.id === item.id && entry.kind === item.kind);
+  const grip = iconAction(`Drag ${item.kind} ${item.name} to reorder`, "grip-vertical",
+    () => message("Drag the handle to a sibling, or use the up and down arrows.", "success"), "order-grip");
+  grip.draggable = !libraryOrderBusy;
+  grip.disabled = libraryOrderBusy;
+  grip.dataset.orderFocus = `${item.kind}-${item.id}-grip`;
+  grip.setAttribute("aria-describedby", "library-order-help");
+  grip.addEventListener("dragstart", (event) => {
+    if (libraryOrderBusy) { event.preventDefault(); return; }
+    libraryDrag = { ...item, parentId };
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("text/plain", item.id);
+    hideHints();
+  });
+  grip.addEventListener("dragend", () => { libraryDrag = null; clearLibraryDrop(); });
+  row.append(grip);
+  for (const [direction, offset] of [["up", -1], ["down", 1]]) {
+    const button = iconAction(`Move ${item.kind} ${item.name} ${direction}`, `arrow-${direction}`, async () => {
+      const reordered = [...siblings];
+      [reordered[index], reordered[index + offset]] = [reordered[index + offset], reordered[index]];
+      await saveLibraryOrder(parentId, reordered, `${item.kind}-${item.id}-${direction}`);
+    });
+    button.disabled = libraryOrderBusy || index + offset < 0 || index + offset >= siblings.length;
+    button.dataset.orderFocus = `${item.kind}-${item.id}-${direction}`;
+    row.append(button);
+  }
+  const validDrop = () => libraryDrag && !libraryOrderBusy && libraryDrag.parentId === parentId
+    && (libraryDrag.id !== item.id || libraryDrag.kind !== item.kind);
+  row.addEventListener("dragover", (event) => {
+    clearLibraryDrop();
+    if (!validDrop()) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    row.classList.add(event.clientY < row.getBoundingClientRect().top + row.offsetHeight / 2
+      ? "drop-before" : "drop-after");
+  });
+  row.addEventListener("dragleave", (event) => {
+    if (!row.contains(event.relatedTarget)) row.classList.remove("drop-before", "drop-after");
+  });
+  row.addEventListener("drop", (event) => {
+    if (!validDrop()) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const after = event.clientY >= row.getBoundingClientRect().top + row.offsetHeight / 2;
+    const reordered = siblings.filter((entry) => entry.id !== libraryDrag.id || entry.kind !== libraryDrag.kind);
+    const target = reordered.findIndex((entry) => entry.id === item.id && entry.kind === item.kind);
+    reordered.splice(target + Number(after), 0, libraryDrag);
+    libraryDrag = null;
+    clearLibraryDrop();
+    if (reordered.some((entry, position) => entry.id !== siblings[position].id || entry.kind !== siblings[position].kind)) {
+      run(() => saveLibraryOrder(parentId, reordered));
+    }
+  });
+}
+
+function renderDashboardTree(focusedOrder = document.activeElement?.dataset.orderFocus) {
   const focusedPage = document.activeElement?.dataset.pageId;
   const focusedFolder = document.activeElement?.dataset.folderId;
   hideHints();
-  const sortedFolders = [...dashboardFolders].sort((a, b) => folderPath(a.id).localeCompare(folderPath(b.id)));
   const ancestors = new Set();
   let parent = dashboardPages.find((page) => page.id === selectedDashboardId)?.folder_id;
   while (parent) {
@@ -81,28 +184,32 @@ function renderDashboardTree() {
   }
   function branch(parentId, depth = 0) {
     const list = element("ul", "", `explorer-list${depth >= 5 ? " explorer-deep" : ""}`);
-    for (const folder of sortedFolders.filter((item) => item.parent_id === parentId)) {
-      const item = element("li", "");
-      const details = element("details", "", "explorer-folder");
-      details.open = ancestors.has(folder.id) || !collapsedFolders.has(folder.id);
-      const summary = element("summary", "");
-      const name = element("span", folder.name, "explorer-name");
-      const icon = element("i", "", "bi bi-folder2");
-      icon.setAttribute("aria-hidden", "true");
-      summary.append(icon, name, iconAction(`Edit folder ${folder.name}`, "sliders",
-        () => openLibrary("folder-edit", folder)));
-      summary.dataset.folderId = folder.id;
-      summary.addEventListener("click", () => { selectedFolderId = folder.id; updateFolderControls(); });
-      details.addEventListener("toggle", () => {
-        if (details.open) collapsedFolders.delete(folder.id);
-        else collapsedFolders.add(folder.id);
-      });
-      details.append(summary, branch(folder.id, depth + 1));
-      item.append(details);
-      list.append(item);
-    }
-    for (const page of dashboardPages.filter((item) => item.folder_id === parentId)
-      .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))) {
+    const siblings = libraryChildren(parentId);
+    for (const entry of siblings) {
+      if (entry.kind === "folder") {
+        const folder = entry;
+        const item = element("li", "");
+        const details = element("details", "", "explorer-folder");
+        details.open = ancestors.has(folder.id) || !collapsedFolders.has(folder.id);
+        const summary = element("summary", "");
+        const name = element("span", folder.name, "explorer-name");
+        const icon = element("i", "", "bi bi-folder2");
+        icon.setAttribute("aria-hidden", "true");
+        summary.append(icon, name);
+        if (arrangingLibrary) libraryOrderControls(summary, folder, parentId, siblings);
+        else summary.append(iconAction(`Edit folder ${folder.name}`, "sliders", () => openLibrary("folder-edit", folder)));
+        summary.dataset.folderId = folder.id;
+        summary.addEventListener("click", () => { selectedFolderId = folder.id; updateFolderControls(); });
+        details.addEventListener("toggle", () => {
+          if (details.open) collapsedFolders.delete(folder.id);
+          else collapsedFolders.add(folder.id);
+        });
+        details.append(summary, branch(folder.id, depth + 1));
+        item.append(details);
+        list.append(item);
+        continue;
+      }
+      const page = entry;
       const item = element("li", "", "explorer-page-row");
       const link = element("a", page.name, "explorer-page");
       link.href = `#dashboard=${page.id}`;
@@ -114,7 +221,9 @@ function renderDashboardTree() {
         updateFolderControls();
         if (innerWidth < 992 && document.body.classList.contains("sidebar-open")) $("sidebar-toggle").click();
       });
-      item.append(link, iconAction(`Move page ${page.name}`, "folder-symlink", () => openLibrary("page-move", page)));
+      item.append(link);
+      if (arrangingLibrary) libraryOrderControls(item, page, parentId, siblings);
+      else item.append(iconAction(`Move page ${page.name}`, "folder-symlink", () => openLibrary("page-move", page)));
       list.append(item);
     }
     return list;
@@ -126,7 +235,18 @@ function renderDashboardTree() {
   updateFolderControls();
   if (focusedPage) $("dashboard-tree").querySelector(`[data-page-id="${focusedPage}"]`)?.focus({ preventScroll: true });
   if (focusedFolder) $("dashboard-tree").querySelector(`[data-folder-id="${focusedFolder}"]`)?.focus({ preventScroll: true });
+  if (focusedOrder) {
+    const control = $("dashboard-tree").querySelector(`[data-order-focus="${focusedOrder}"]`);
+    const fallback = $("dashboard-tree").querySelector(`[data-order-focus="${focusedOrder.replace(/-(up|down)$/, "-grip")}"]`);
+    (control?.disabled ? fallback : control)?.focus({ preventScroll: true });
+  }
 }
+
+$("reorder-library").addEventListener("click", () => {
+  arrangingLibrary = !arrangingLibrary;
+  libraryDrag = null;
+  renderDashboardTree();
+});
 
 window.addEventListener("hashchange", () => {
   if (csrf && portalPage === "dashboards") run(loadDashboards);

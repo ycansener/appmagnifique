@@ -1160,6 +1160,89 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(self.request("PATCH", f"/api/dashboard-folders/{child['id']}",
                                       {"parent_id": other["id"]})[0], 200)
 
+    def test_dashboard_library_order_persistence_rename_and_append_on_move(self):
+        self.login()
+        root = self.folder("Root")
+        first, second = self.dashboard("First"), self.dashboard("Second")
+        child = self.folder("Child", root["id"])
+        nested = self.request("POST", "/api/dashboards", {"name": "Nested", "folder_id": root["id"]})[1]
+        root_order = [{"kind": "page", "id": second["id"]}, {"kind": "folder", "id": root["id"]},
+                      {"kind": "page", "id": first["id"]}]
+        nested_order = [{"kind": "page", "id": nested["id"]}, {"kind": "folder", "id": child["id"]}]
+        for parent_id, items in ((None, root_order), (root["id"], nested_order)):
+            self.assertEqual(self.request("PATCH", "/api/dashboards/order",
+                                          {"parent_id": parent_id, "items": items})[0], 200)
+        self.assertEqual(self.request("PATCH", f"/api/dashboard-folders/{root['id']}",
+                                      {"name": "A renamed root", "parent_id": None})[0], 200)
+        self.assertEqual(self.request("PATCH", f"/api/dashboards/{first['id']}",
+                                      {"name": "A renamed page", "folder_id": None})[0], 200)
+        self.server.store = Store(self.path)
+        for parent_id, expected in ((None, root_order), (root["id"], nested_order)):
+            with self.store.connect() as db:
+                actual = dashboards.library_items(db, parent_id)
+            self.assertEqual([{"kind": row["kind"], "id": row["id"]} for row in actual], expected)
+            self.assertEqual([row["position"] for row in actual], list(range(len(expected))))
+        listing = self.request("GET", "/api/dashboards")[1]
+        self.assertEqual([row["id"] for row in listing["dashboards"] if row["folder_id"] is None],
+                         [second["id"], first["id"]])
+        added = self.dashboard("Appended")
+        self.assertEqual(added["position"], 3)
+        self.assertEqual(self.request("PATCH", f"/api/dashboards/{nested['id']}",
+                                      {"folder_id": None})[1]["position"], 4)
+        self.assertEqual(self.request("PATCH", f"/api/dashboard-folders/{child['id']}",
+                                      {"parent_id": None})[1]["position"], 5)
+
+    def test_dashboard_library_order_validation_permissions_and_stale_contents(self):
+        path = "/api/dashboards/order"
+        self.assertEqual(self.request("PATCH", path, {})[0], 401)
+        self.login()
+        self.assertEqual(self.request("GET", path)[0], 405)
+        root = self.folder()
+        page = self.dashboard()
+        child = self.folder("Child", root["id"])
+        valid = {"parent_id": None, "items": [{"kind": "folder", "id": root["id"]},
+                                            {"kind": "page", "id": page["id"]}]}
+        self.assertEqual(self.request("PATCH", path, valid, {"X-CSRF-Token": ""})[0], 403)
+        with self.store.connect() as db:
+            before = dashboards.library_items(db, None)
+        for body, expected in (
+                ({}, 400), ({**valid, "extra": True}, 400), ({**valid, "parent_id": []}, 400),
+                ({**valid, "items": None}, 400), ({**valid, "items": [None]}, 400),
+                ({**valid, "items": [{"kind": "unknown", "id": page["id"]}]}, 400),
+                ({**valid, "items": valid["items"][:1]}, 409),
+                ({**valid, "items": valid["items"] * 2}, 409),
+                ({**valid, "items": [valid["items"][0], {"kind": "folder", "id": child["id"]}]}, 409),
+                ({**valid, "items": [valid["items"][0], {"kind": "page", "id": "0" * 32}]}, 409),
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(self.request("PATCH", path, body)[0], expected)
+                with self.store.connect() as db:
+                    self.assertEqual(dashboards.library_items(db, None), before)
+        self.dashboard("Created in another tab")
+        self.assertEqual(self.request("PATCH", path, valid)[0], 409)
+
+    def test_dashboard_library_order_migrates_existing_hierarchy_once(self):
+        self.login()
+        last_folder, first_folder = self.folder("Z folder"), self.folder("A folder")
+        last_page, first_page = self.dashboard("Z page"), self.dashboard("A page")
+        child = self.folder("Child", last_folder["id"])
+        with self.store.connect() as db:
+            for table in ("dashboards", "dashboard_folders"):
+                db.execute(f"ALTER TABLE {table} DROP COLUMN position")
+            db.execute("DELETE FROM schema_migrations WHERE name = 'dashboard_order_v1'")
+        self.server.store = Store(self.path)
+        with self.store.connect() as db:
+            items = dashboards.library_items(db, None)
+            self.assertEqual([row["id"] for row in items],
+                             [first_folder["id"], last_folder["id"], first_page["id"], last_page["id"]])
+            self.assertEqual(dashboards.library_items(db, last_folder["id"])[0]["id"], child["id"])
+        order = [{"kind": row["kind"], "id": row["id"]} for row in reversed(items)]
+        self.assertEqual(self.request("PATCH", "/api/dashboards/order", {"parent_id": None, "items": order})[0], 200)
+        self.server.store = Store(self.path)
+        with self.store.connect() as db:
+            self.assertEqual([row["id"] for row in dashboards.library_items(db, None)],
+                             [row["id"] for row in order])
+
     def test_dashboard_folder_validation_and_admin_permissions(self):
         self.assertEqual(self.request("GET", "/api/dashboard-folders")[0], 401)
         self.login()
