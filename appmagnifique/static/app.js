@@ -11,8 +11,9 @@ const portalPages = {
 };
 const $ = (id) => document.getElementById(id);
 
-function message(text = "") {
+function message(text = "", kind = "warning") {
   $("message").textContent = text;
+  $("message").className = `alert alert-${kind}`;
   $("message").hidden = !text;
 }
 
@@ -64,17 +65,63 @@ function styleControl(node) {
     node.classList.add("btn", node.classList.contains("primary") ? "btn-primary"
       : node.classList.contains("danger") ? "btn-outline-danger" : "btn-outline-secondary");
   }
+  if (node.matches("button[data-icon]")) {
+    iconControl(node, node.dataset.icon, node.getAttribute("aria-label") || node.textContent.trim());
+  }
 }
 
-function action(label, callback, className) {
-  const button = element("button", label, className);
-  button.classList.add("btn-sm");
+function iconControl(button, icon, label) {
+  const image = document.createElement("i");
+  image.className = `bi bi-${icon}`;
+  image.setAttribute("aria-hidden", "true");
+  button.replaceChildren(image);
+  button.classList.add("icon-button");
+  button.dataset.hint = "";
+  button.setAttribute("aria-label", label);
+  button.removeAttribute("title");
+}
+
+let activeHint = null;
+function hideHints() {
+  if (activeHint) { activeHint.dispose(); activeHint = null; }
+}
+function showHint(event) {
+  const control = event.target.closest("[data-hint]");
+  if (!control || control.contains(event.relatedTarget)) return;
+  hideHints();
+  activeHint = new bootstrap.Tooltip(control, {
+    title: () => control.getAttribute("aria-label"),
+    container: control.closest("dialog") || document.body,
+    trigger: "manual", animation: false, placement: "top",
+  });
+  activeHint.show();
+}
+document.addEventListener("pointerover", showHint);
+document.addEventListener("focusin", showHint);
+for (const event of ["pointerout", "focusout"]) document.addEventListener(event, (event) => {
+  const control = event.target.closest("[data-hint]");
+  if (control && !control.contains(event.relatedTarget)) hideHints();
+});
+for (const event of ["click", "scroll", "pointerdown"]) document.addEventListener(event, hideHints, true);
+document.addEventListener("keydown", (event) => { if (event.key === "Escape") hideHints(); });
+
+function iconAction(label, icon, callback, className = "") {
+  const button = element("button", "", className);
+  iconControl(button, icon, label);
   button.type = "button";
-  button.addEventListener("click", () => run(callback, button));
+  button.addEventListener("click", (event) => { event.preventDefault(); event.stopPropagation(); run(callback, button); });
   return button;
 }
 
+function action(label, callback, className) {
+  const icons = { Rename: "pencil", Pause: "pause", Enable: "play", "Rotate secret": "key",
+    Delete: "trash", Edit: "pencil-square", "Move up": "arrow-up", "Move down": "arrow-down",
+    "Half width": "layout-split", "Full width": "arrows-fullscreen", Remove: "trash" };
+  return iconAction(label, icons[label], callback, className);
+}
+
 async function run(callback, button) {
+  hideHints();
   if (button) button.disabled = true;
   message();
   try { await callback(); } catch (error) { message(error.message); }
@@ -106,6 +153,7 @@ async function loadProjects() {
   $("active").textContent = projects.filter((p) => p.enabled).length;
   const selected = $("project-filter").value;
   $("project-filter").replaceChildren(new Option("All projects", ""));
+  hideHints();
   $("projects").replaceChildren();
   for (const project of projects) {
     $("project-filter").add(new Option(project.name, project.id));
@@ -153,6 +201,7 @@ async function loadProjects() {
     input.placeholder = "request.completed\nuser.signed_up";
     label.append(input);
     const save = element("button", "Save accepted events", "primary");
+    iconControl(save, "check-lg", "Save accepted events");
     save.type = "submit";
     form.append(label, element("p", "One exact, case-sensitive event name per line (up to 100). An empty list rejects all events. Changes apply immediately; existing telemetry is retained."), save);
     form.addEventListener("submit", (event) => {
@@ -293,8 +342,10 @@ window.addEventListener("pageshow", (event) => {
   if (event.persisted) run(restoreSession);
 });
 window.addEventListener("pagehide", () => {
+  hideHints();
   clearSecret();
   $("panel-dialog").close();
+  $("library-dialog").close();
   $("portal").hidden = true;
   $("logout").hidden = true;
   $("app-sidebar").hidden = true;

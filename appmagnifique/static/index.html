@@ -22,7 +22,7 @@
   <aside id="app-sidebar" class="app-sidebar bg-body shadow" data-enable-persistence="true" hidden>
     <div class="sidebar-brand">
       <a href="/" class="brand-link"><img src="/icon.svg" width="30" height="30" alt=""><span class="brand-text fw-semibold">magnifique</span></a>
-      <button id="sidebar-toggle" class="btn btn-outline-secondary" data-lte-toggle="sidebar" aria-label="Toggle navigation" title="Collapse or expand sidebar" aria-controls="app-sidebar" aria-expanded="false" hidden><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+      <button id="sidebar-toggle" class="btn btn-outline-secondary icon-button" data-hint data-lte-toggle="sidebar" aria-label="Toggle navigation" aria-controls="app-sidebar" aria-expanded="false" hidden><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
     </div>
     <div class="sidebar-wrapper">
       <p class="nav-header">WORKSPACE</p>
@@ -34,22 +34,16 @@
         </ul>
       </nav>
       <section id="dashboard-explorer" class="dashboard-sidebar" aria-label="Dashboard explorer" hidden>
-        <h2 class="nav-header">PAGES AND FOLDERS</h2>
+        <div class="explorer-heading"><h2 class="nav-header">DASHBOARD LIBRARY</h2><div class="actions"><button id="new-folder" data-icon="folder-plus" aria-label="New folder"></button><button id="new-page" class="primary" data-icon="file-earmark-plus" aria-label="New page"></button></div></div>
         <button id="dashboard-root" class="btn btn-outline-secondary btn-sm" type="button"><i class="bi bi-folder2-open" aria-hidden="true"></i> All dashboards</button>
         <nav id="dashboard-tree" aria-label="Dashboard pages"></nav>
         <p id="folder-location" class="muted">New items in: All dashboards</p>
-        <form id="folder-form" class="explorer-form"><label>New folder name<input id="folder-name" maxlength="100" placeholder="e.g. My project" required></label><button>Create folder</button></form>
-        <form id="page-form" class="explorer-form"><label>New page name<input id="page-name" maxlength="100" placeholder="e.g. Service health" required></label><button class="primary">Create page</button></form>
-        <details class="explorer-organize"><summary>Organize folders and pages</summary>
-          <label for="folder-target">Destination folder</label><select id="folder-target"><option value="">All dashboards</option></select>
-          <div class="actions"><button id="move-page" disabled>Move page</button><button id="rename-folder" disabled>Rename folder</button><button id="move-folder" disabled>Move folder</button><button id="delete-folder" class="danger" disabled>Delete folder</button></div>
-          <p>Moving a folder also moves its contents. Only empty folders can be deleted.</p>
-        </details>
+        <p class="library-help"><i class="bi bi-folder-symlink" aria-hidden="true"></i> Move a page with the folder arrow beside its name.</p>
       </section>
     </div>
     <div class="sidebar-actions">
-      <button id="theme-toggle" class="btn btn-outline-secondary" aria-label="Dark theme" aria-pressed="false" title="Toggle dark theme"><i class="bi bi-circle-half" aria-hidden="true"></i><span class="sidebar-label">Dark theme</span></button>
-      <button id="logout" class="btn btn-outline-secondary" aria-label="Sign out" title="Sign out" hidden><i class="bi bi-box-arrow-right" aria-hidden="true"></i><span class="sidebar-label">Sign out</span></button>
+      <button id="theme-toggle" class="btn btn-outline-secondary" data-icon="circle-half" aria-label="Dark theme" aria-pressed="false"></button>
+      <button id="logout" class="btn btn-outline-secondary" data-icon="box-arrow-right" aria-label="Sign out" hidden></button>
     </div>
   </aside>
   <main class="app-main">
@@ -59,10 +53,10 @@
       <a href="/" class="brand"><img class="brand-logo" src="/logo.svg" alt="appmagnifique" width="205" height="40"></a>
       <p class="eyebrow">YOUR TELEMETRY HOME</p>
       <h1>Welcome back.</h1><p>Manage your projects. Understand what’s happening.</p>
-      <form id="login-form"><label>Admin password<input name="password" type="password" autocomplete="current-password" required></label><button class="primary">Sign in</button></form>
+      <form id="login-form"><label>Admin password<input name="password" type="password" autocomplete="current-password" required></label><button class="primary" data-icon="box-arrow-in-right">Sign in</button></form>
     </section>
     <div id="portal" hidden>
-      <div class="heading app-content-header"><div><p class="eyebrow">YOUR TELEMETRY HOME</p><h1 id="page-title">Telemetry dashboard</h1><p id="page-description">Every project, one clear picture.</p></div><button id="refresh"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> Refresh</button></div>
+      <div class="heading app-content-header"><div><p class="eyebrow">YOUR TELEMETRY HOME</p><h1 id="page-title">Telemetry dashboard</h1><p id="page-description">Every project, one clear picture.</p></div><button id="refresh" data-icon="arrow-clockwise" aria-label="Refresh"></button></div>
       <section class="metrics" aria-label="Telemetry summary">
         <div class="small-box text-bg-primary"><div class="inner"><h3 id="total">0</h3><p>Total events</p></div><i class="small-box-icon bi bi-activity" aria-hidden="true"></i></div>
         <div class="small-box text-bg-success"><div class="inner"><h3 id="today">0</h3><p>Events today · UTC</p></div><i class="small-box-icon bi bi-clock-history" aria-hidden="true"></i></div>
@@ -71,8 +65,8 @@
       <section id="projects-page" aria-label="Projects page" hidden>
         <section class="panel card">
           <div class="heading"><div><h2>Registered projects</h2><p id="project-management-note">Only registered, enabled projects can send telemetry.</p></div></div>
-          <form id="project-form" class="create-form"><label>Project name<input name="name" maxlength="100" placeholder="e.g. My service" required></label><button class="primary">Create project</button></form>
-          <section id="credential" class="credential" hidden aria-label="New project credentials"><h3>Save this secret now</h3><p>This secret identifies your project. Configure it in your SDK; no project ID or project-specific URL is needed. It is shown only once, and only its SHA-256 hash is stored. Regenerating a secret invalidates the previous one.</p><label>Secret<input id="new-secret" readonly></label><button id="dismiss-secret">I’ve saved it</button></section>
+          <form id="project-form" class="create-form"><label>Project name<input name="name" maxlength="100" placeholder="e.g. My service" required></label><button class="primary" data-icon="plus-lg">Create project</button></form>
+          <section id="credential" class="credential" hidden aria-label="New project credentials"><h3>Save this secret now</h3><p>This secret identifies your project. Configure it in your SDK; no project ID or project-specific URL is needed. It is shown only once, and only its SHA-256 hash is stored. Regenerating a secret invalidates the previous one.</p><label>Secret<input id="new-secret" readonly></label><button id="dismiss-secret" data-icon="check-lg">I’ve saved it</button></section>
           <div id="projects" class="projects"></div>
         </section>
         <section class="panel card" aria-label="Telemetry ingestion">
@@ -84,8 +78,7 @@
       <section id="dashboards-page" aria-label="Dashboards page" hidden>
         <div class="dashboard-workspace">
           <section class="panel card dashboard-section">
-            <div class="heading"><div><h2 id="dashboard-page-name">Dashboard pages</h2><p id="dashboard-page-path">Choose a page or create one in the explorer.</p></div></div>
-            <div class="page-toolbar"><button id="rename-page" disabled>Rename page</button><button id="delete-page" class="danger" disabled>Delete page</button><button id="add-panel" class="primary" disabled>Add graph</button></div>
+            <div class="heading dashboard-page-heading"><div><h2 id="dashboard-page-name" tabindex="-1">Dashboard pages</h2><p id="dashboard-page-path">Choose a page or create one in the explorer.</p></div><div class="actions page-toolbar" role="group" aria-label="Page actions"><button id="add-panel" class="primary" data-icon="plus-lg" disabled>Add graph</button><button id="move-page" data-icon="folder-symlink" disabled>Move page</button><button id="rename-page" data-icon="pencil" disabled>Rename page</button><button id="delete-page" class="danger" data-icon="trash" disabled>Delete page</button></div></div>
             <div id="dashboard-panels" class="dashboard-grid"><p class="empty">Create a dashboard page to start adding graphs.</p></div>
           </section>
         </div>
@@ -93,15 +86,26 @@
       <section id="events-page" aria-label="Events page" hidden>
         <section class="panel card">
           <div class="heading"><div><h2>Event stream</h2><p>Newest arrivals first. Expand an event to inspect its payload.</p></div></div>
-          <form id="filter-form" class="filters"><label>Project<select id="project-filter"><option value="">All projects</option></select></label><label>Event type<input id="type-filter" maxlength="100" placeholder="All types"></label><button>Apply filters</button></form>
-          <div id="events"></div><button id="more" hidden>Load older events</button>
+          <form id="filter-form" class="filters"><label>Project<select id="project-filter"><option value="">All projects</option></select></label><label>Event type<input id="type-filter" maxlength="100" placeholder="All types"></label><button data-icon="funnel">Apply filters</button></form>
+          <div id="events"></div><button id="more" data-icon="chevron-down" hidden>Load older events</button>
         </section>
       </section>
     </div>
   </main>
-  <dialog id="panel-dialog">
+  <dialog id="library-dialog" aria-labelledby="library-title" aria-describedby="library-description">
+    <form id="library-form">
+      <div class="heading"><h2 id="library-title">Dashboard library</h2><button id="library-cancel" type="button" data-icon="x-lg" aria-label="Cancel"></button></div>
+      <p id="library-description"></p>
+      <p id="library-error" class="alert alert-danger" role="alert" hidden></p>
+      <label id="library-name-field" for="library-name">Name</label><input id="library-name" maxlength="100" required>
+      <label for="library-target">Destination folder</label><select id="library-target"></select>
+      <p id="library-help" class="muted"></p>
+      <div class="dialog-actions"><button id="library-delete" type="button" class="danger" data-icon="trash" aria-label="Delete folder" hidden></button><button id="library-save" class="primary" data-icon="check-lg" aria-label="Save"></button></div>
+    </form>
+  </dialog>
+  <dialog id="panel-dialog" aria-labelledby="panel-editor-title">
     <form id="panel-form">
-      <div class="heading"><h2 id="panel-editor-title">Add graph</h2><button id="close-panel" type="button">Cancel</button></div>
+      <div class="heading"><h2 id="panel-editor-title">Add graph</h2><button id="close-panel" type="button" data-icon="x-lg">Cancel</button></div>
       <p id="panel-error" role="alert" hidden></p>
       <div class="editor-grid">
         <label>Graph title<input name="title" maxlength="100" required></label>
@@ -119,7 +123,7 @@
       </div>
       <label class="formula-label">Arithmetic formula (optional)<input name="formula" maxlength="500" placeholder='e.g. value / 1000 or metric("/errors") / metric("/requests") * 100'></label>
       <p class="muted">Use <code>value</code> for the selected metric or <code>metric("/path")</code> for another metric. Formulas run per event before aggregation. Missing fields and invalid arithmetic are skipped, not treated as zero.</p>
-      <button id="save-panel" class="primary" disabled>Save graph</button>
+      <div class="dialog-actions"><button id="save-panel" class="primary" data-icon="check-lg" disabled>Save graph</button></div>
     </form>
   </dialog>
   <footer class="app-footer"><span>Self-hosted. Project-scoped. Yours.</span><span class="float-end d-none d-sm-inline">magnifique · AdminLTE</span></footer>

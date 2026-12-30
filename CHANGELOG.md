@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Replace text-heavy action toolbars with consistently sized icon controls,
+  hover/focus hints, accessible labels, and distinct destructive actions.
+- Put page-move controls beside every page and in the page toolbar, with an
+  explicit destination dialog and current-location guidance.
+- Simplify the dashboard library with compact creation controls and per-folder
+  settings. Add inline validation, cancel/save feedback, safe folder destinations,
+  and disabled deletion for nonempty folders.
+
 - Make the entire sidebar follow the selected light/dark theme, including
   navigation, controls, folder trees, selection highlights, and borders.
 

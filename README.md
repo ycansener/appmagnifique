@@ -392,7 +392,7 @@ without deleting events.
 
 ## Custom dashboard pages
 
-On **Dashboards**, use **New page name** in the sidebar to create a page, then
+On **Dashboards**, use the **New page** (file-plus) icon in the sidebar to create a page, then
 **Add graph** to configure each panel. Every panel independently selects its project, event type, metric,
 graph type, calculation, time range, grouping, time bucket, color, and width.
 Supported views are **bar, line, area, pie, table, and single value**. Edit or
@@ -402,18 +402,27 @@ stored in SQLite, not browser storage, and survive reloads and service restarts.
 Pages can be bookmarked using `/dashboards#dashboard=...`. Existing
 `/#dashboard=...` bookmarks still open the selected dashboard.
 
-The left-hand **Pages and folders** explorer lists dashboard pages directly,
+The left-hand **Dashboard library** explorer lists dashboard pages directly,
 instead of a page dropdown. Select a folder to create pages or subfolders inside
 it, or select **All dashboards** to create items at the root. Use folder names
 to organize views by project, environment, purpose, or any combination; folders
 do not limit which projects a graph can query. Folders can be nested up to
 20 levels and expanded or collapsed in the explorer.
 
-Under **Organize folders and pages**, choose a destination to move the active
-page or selected folder. Renaming or moving folders preserves page links,
+To move a page, click the **folder-arrow icon beside its name** in the explorer,
+or **Move page** in the page toolbar. The dialog shows the current location;
+choose a **Destination folder** and confirm with the folder-check icon.
+Use **All dashboards** to move a page back to the root. The **folder settings**
+(sliders) icon beside each folder opens its name and destination settings.
+Invalid self/descendant destinations are excluded. Renaming or moving folders preserves page links,
 graphs, and nested contents. Only empty folders can be deleted, to avoid
 accidentally deleting dashboard pages. Existing pages appear at the root after
 upgrading. The hierarchy is stored in SQLite and survives restarts.
+
+Action buttons use consistent icons with hints on hover or keyboard focus,
+and accessible names for screen readers. New-page/folder forms, page moves,
+and folder settings share a dialog with inline errors, cancel, and save controls.
+Graph actions stay beside their graph; page actions stay beside the page title.
 
 An event type's metric catalogue is the **union (OR)** of all payload fields ever
 received for that event type **within that project**. For example, these two

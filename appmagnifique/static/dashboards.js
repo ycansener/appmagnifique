@@ -10,6 +10,8 @@ let selectedDashboardId = "";
 let selectedFolderId = null;
 const collapsedFolders = new Set();
 const panelForm = $("panel-form");
+let libraryEditor = null;
+let libraryBusy = false;
 
 function resetDashboards() {
   dashboardPage = null;
@@ -17,20 +19,18 @@ function resetDashboards() {
   dashboardRequest++;
   editorRequest++;
   $("panel-dialog").close();
+  closeLibrary();
   dashboardPages = [];
   dashboardFolders = [];
   selectedDashboardId = "";
   selectedFolderId = null;
   collapsedFolders.clear();
   $("dashboard-tree").replaceChildren();
-  $("folder-target").replaceChildren(new Option("All dashboards", ""));
   $("dashboard-page-name").textContent = "Dashboard pages";
   $("dashboard-page-path").textContent = "Choose a page or create one in the explorer.";
   updateFolderControls();
   updateDashboardControls();
   $("dashboard-panels").replaceChildren();
-  $("folder-form").reset();
-  $("page-form").reset();
   panelForm.reset();
 }
 
@@ -63,8 +63,6 @@ function folderPath(folderId) {
 function updateFolderControls() {
   $("folder-location").textContent = `New items in: ${folderPath(selectedFolderId)}`;
   $("dashboard-root").classList.toggle("selected-folder", selectedFolderId === null);
-  for (const id of ["rename-folder", "move-folder", "delete-folder"]) $(id).disabled = !selectedFolderId;
-  $("move-page").disabled = !selectedDashboardId;
   for (const summary of $("dashboard-tree").querySelectorAll("[data-folder-id]")) {
     summary.classList.toggle("selected-folder", summary.dataset.folderId === selectedFolderId);
   }
@@ -73,11 +71,8 @@ function updateFolderControls() {
 function renderDashboardTree() {
   const focusedPage = document.activeElement?.dataset.pageId;
   const focusedFolder = document.activeElement?.dataset.folderId;
-  const destination = $("folder-target").value;
-  $("folder-target").replaceChildren(new Option("All dashboards", ""));
+  hideHints();
   const sortedFolders = [...dashboardFolders].sort((a, b) => folderPath(a.id).localeCompare(folderPath(b.id)));
-  for (const folder of sortedFolders) $("folder-target").add(new Option(folderPath(folder.id), folder.id));
-  if (dashboardFolders.some((folder) => folder.id === destination)) $("folder-target").value = destination;
   const ancestors = new Set();
   let parent = dashboardPages.find((page) => page.id === selectedDashboardId)?.folder_id;
   while (parent) {
@@ -90,7 +85,12 @@ function renderDashboardTree() {
       const item = element("li", "");
       const details = element("details", "", "explorer-folder");
       details.open = ancestors.has(folder.id) || !collapsedFolders.has(folder.id);
-      const summary = element("summary", folder.name);
+      const summary = element("summary", "");
+      const name = element("span", folder.name, "explorer-name");
+      const icon = element("i", "", "bi bi-folder2");
+      icon.setAttribute("aria-hidden", "true");
+      summary.append(icon, name, iconAction(`Edit folder ${folder.name}`, "sliders",
+        () => openLibrary("folder-edit", folder)));
       summary.dataset.folderId = folder.id;
       summary.addEventListener("click", () => { selectedFolderId = folder.id; updateFolderControls(); });
       details.addEventListener("toggle", () => {
@@ -103,7 +103,7 @@ function renderDashboardTree() {
     }
     for (const page of dashboardPages.filter((item) => item.folder_id === parentId)
       .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))) {
-      const item = element("li", "");
+      const item = element("li", "", "explorer-page-row");
       const link = element("a", page.name, "explorer-page");
       link.href = `#dashboard=${page.id}`;
       link.dataset.pageId = page.id;
@@ -114,7 +114,7 @@ function renderDashboardTree() {
         updateFolderControls();
         if (innerWidth < 992 && document.body.classList.contains("sidebar-open")) $("sidebar-toggle").click();
       });
-      item.append(link);
+      item.append(link, iconAction(`Move page ${page.name}`, "folder-symlink", () => openLibrary("page-move", page)));
       list.append(item);
     }
     return list;
@@ -133,11 +133,12 @@ window.addEventListener("hashchange", () => {
 });
 
 function updateDashboardControls() {
-  for (const id of ["rename-page", "delete-page"]) $(id).disabled = !dashboardPage;
+  for (const id of ["rename-page", "delete-page", "move-page"]) $(id).disabled = !dashboardPage;
   $("add-panel").disabled = !dashboardPage || !projectList.length;
 }
 
 async function loadDashboardPage() {
+  hideHints();
   const selected = selectedDashboardId;
   const request = ++dashboardRequest;
   dashboardPage = null;
@@ -261,54 +262,133 @@ async function openPanelEditor(panel = null) {
   try { await loadEditorTypes(); } catch (error) { panelError(error.message); }
 }
 
-$("page-form").addEventListener("submit", (event) => {
+function closeLibrary() {
+  hideHints();
+  $("library-dialog").close();
+  libraryEditor = null;
+  libraryBusy = false;
+}
+
+function openLibrary(mode, item = null) {
+  hideHints();
+  const folder = mode.startsWith("folder");
+  const creating = mode.endsWith("create");
+  const moving = mode === "page-move";
+  const current = creating ? selectedFolderId : folder ? item.parent_id : item.folder_id;
+  libraryEditor = { mode, item, current };
+  libraryBusy = false;
+  $("library-form").reset();
+  $("library-error").hidden = true;
+  $("library-title").textContent = creating ? `New ${folder ? "folder" : "page"}`
+    : moving ? `Move page "${item.name}"` : folder ? `Folder settings: ${item.name}` : `Page settings: ${item.name}`;
+  $("library-description").textContent = `Currently in: ${folderPath(current)}. ${moving
+    ? "Choose where this page should appear. Its graphs and bookmark stay the same."
+    : creating ? "Give it a name and choose its folder." : "Rename it or choose a new destination folder."}`;
+  $("library-name-field").hidden = moving;
+  $("library-name").hidden = moving;
+  $("library-name").required = !moving;
+  $("library-name").value = creating ? "" : item.name;
+  $("library-target").replaceChildren(new Option("All dashboards", ""));
+  for (const destination of [...dashboardFolders].sort((a, b) => folderPath(a.id).localeCompare(folderPath(b.id)))) {
+    let parent = destination.id;
+    while (parent && !(folder && item && parent === item.id)) {
+      parent = dashboardFolders.find((entry) => entry.id === parent)?.parent_id;
+    }
+    if (!parent) $("library-target").add(new Option(folderPath(destination.id), destination.id));
+  }
+  $("library-target").value = current || "";
+  const occupied = folder && item && (dashboardFolders.some((entry) => entry.parent_id === item.id)
+    || dashboardPages.some((entry) => entry.folder_id === item.id));
+  $("library-delete").hidden = mode !== "folder-edit";
+  $("library-delete").disabled = Boolean(occupied);
+  $("library-help").textContent = folder ? (occupied ? "This folder is not empty. Move its contents before deleting it."
+    : "Moving a folder also moves its contents. Only empty folders can be deleted.")
+    : "Choose All dashboards to place this page at the top level.";
+  iconControl($("library-save"), moving ? "folder-check" : "check-lg",
+    creating ? `Create ${folder ? "folder" : "page"}` : moving ? "Move page" : `Save ${folder ? "folder" : "page"}`);
+  updateLibrarySave();
+  $("library-dialog").showModal();
+  (moving ? $("library-target") : $("library-name")).focus();
+}
+
+function updateLibrarySave() {
+  $("library-save").disabled = libraryBusy || !libraryEditor || (libraryEditor.mode === "page-move"
+    && ($("library-target").value || null) === libraryEditor.current);
+  $("library-name").disabled = libraryBusy;
+  $("library-target").disabled = libraryBusy;
+  $("library-delete").disabled = libraryBusy || !libraryEditor?.item
+    || dashboardFolders.some((item) => item.parent_id === libraryEditor.item.id)
+    || dashboardPages.some((item) => item.folder_id === libraryEditor.item.id);
+}
+
+$("new-page").addEventListener("click", () => openLibrary("page-create"));
+$("new-folder").addEventListener("click", () => openLibrary("folder-create"));
+$("library-cancel").addEventListener("click", closeLibrary);
+$("library-dialog").addEventListener("cancel", () => { libraryEditor = null; hideHints(); });
+$("library-target").addEventListener("change", updateLibrarySave);
+$("library-form").addEventListener("submit", async (event) => {
   event.preventDefault();
-  run(async () => {
-    const page = await api("/api/dashboards", "POST", { name: $("page-name").value, folder_id: selectedFolderId });
-    event.target.reset();
-    await loadDashboards(page.id);
-  }, event.submitter);
+  const editor = libraryEditor;
+  if (!editor || libraryBusy) return;
+  hideHints();
+  libraryBusy = true;
+  updateLibrarySave();
+  $("library-error").hidden = true;
+  try {
+    const folder = editor.mode.startsWith("folder");
+    const creating = editor.mode.endsWith("create");
+    const destination = $("library-target").value || null;
+    const data = { [folder ? "parent_id" : "folder_id"]: destination };
+    if (editor.mode !== "page-move") data.name = $("library-name").value;
+    const result = await api(`/api/${folder ? "dashboard-folders" : "dashboards"}${creating ? "" : "/" + editor.item.id}`,
+      creating ? "POST" : "PATCH", data);
+    if (!csrf) return;
+    if (folder) selectedFolderId = result.id;
+    await loadDashboards(folder ? undefined : result.id);
+    if (libraryEditor === editor) {
+      closeLibrary();
+      $("dashboard-page-name").focus({ preventScroll: true });
+      message(editor.mode === "page-move" ? `Page moved to ${folderPath(destination)}.`
+        : `${folder ? "Folder" : "Page"} saved in ${folderPath(destination)}.`, "success");
+    }
+  } catch (error) {
+    if (libraryEditor === editor) {
+      $("library-error").textContent = error.message;
+      $("library-error").hidden = false;
+    }
+  } finally {
+    if (libraryEditor === editor) {
+      libraryBusy = false;
+      updateLibrarySave();
+    }
+  }
 });
-$("folder-form").addEventListener("submit", (event) => {
-  event.preventDefault();
-  run(async () => {
-    const folder = await api("/api/dashboard-folders", "POST", { name: $("folder-name").value, parent_id: selectedFolderId });
-    event.target.reset();
-    selectedFolderId = folder.id;
+$("library-delete").addEventListener("click", async () => {
+  const editor = libraryEditor;
+  if (!editor?.item || editor.mode !== "folder-edit") return;
+  if (!confirm(`Delete folder "${editor.item.name}"? Only empty folders can be deleted.`)) return;
+  libraryBusy = true;
+  updateLibrarySave();
+  try {
+    await api(`/api/dashboard-folders/${editor.item.id}`, "DELETE");
+    if (!csrf) return;
+    selectedFolderId = editor.item.parent_id;
+    collapsedFolders.delete(editor.item.id);
     await loadDashboards();
-  }, event.submitter);
+    if (libraryEditor === editor) closeLibrary();
+  } catch (error) {
+    if (libraryEditor === editor) {
+      $("library-error").textContent = error.message;
+      $("library-error").hidden = false;
+      libraryBusy = false;
+      updateLibrarySave();
+    }
+  }
 });
 $("dashboard-root").addEventListener("click", () => { selectedFolderId = null; updateFolderControls(); });
-$("rename-folder").addEventListener("click", () => run(async () => {
-  const folder = dashboardFolders.find((item) => item.id === selectedFolderId);
-  const name = prompt("Folder name", folder.name);
-  if (name === null) return;
-  await api(`/api/dashboard-folders/${folder.id}`, "PATCH", { name });
-  await loadDashboards();
-}, $("rename-folder")).finally(updateFolderControls));
-$("move-folder").addEventListener("click", () => run(async () => {
-  await api(`/api/dashboard-folders/${selectedFolderId}`, "PATCH", { parent_id: $("folder-target").value || null });
-  await loadDashboards();
-}, $("move-folder")).finally(updateFolderControls));
-$("move-page").addEventListener("click", () => run(async () => {
-  await api(`/api/dashboards/${selectedDashboardId}`, "PATCH", { folder_id: $("folder-target").value || null });
-  await loadDashboards(selectedDashboardId);
-}, $("move-page")).finally(updateFolderControls));
-$("delete-folder").addEventListener("click", () => run(async () => {
-  const folder = dashboardFolders.find((item) => item.id === selectedFolderId);
-  if (!confirm(`Delete folder "${folder.name}"? Only empty folders can be deleted.`)) return;
-  await api(`/api/dashboard-folders/${folder.id}`, "DELETE");
-  selectedFolderId = folder.parent_id;
-  collapsedFolders.delete(folder.id);
-  await loadDashboards();
-}, $("delete-folder")).finally(updateFolderControls));
+$("move-page").addEventListener("click", () => openLibrary("page-move", dashboardPage));
 $("add-panel").addEventListener("click", () => run(() => openPanelEditor(), $("add-panel")));
-$("rename-page").addEventListener("click", () => run(async () => {
-  const name = prompt("Dashboard page name", dashboardPage.name);
-  if (name === null) return;
-  await api(`/api/dashboards/${dashboardPage.id}`, "PATCH", { name });
-  await loadDashboards(dashboardPage.id);
-}, $("rename-page")).finally(updateDashboardControls));
+$("rename-page").addEventListener("click", () => openLibrary("page-edit", dashboardPage));
 $("delete-page").addEventListener("click", () => run(async () => {
   if (!confirm(`Delete page "${dashboardPage.name}" and its graphs? Telemetry will not be deleted.`)) return;
   await api(`/api/dashboards/${dashboardPage.id}`, "DELETE");
