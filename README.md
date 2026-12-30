@@ -65,10 +65,18 @@ pages and sign-in; light is the default.
 ### Client moderation
 
 The fixed **Moderation** page lists client IDs, accepted event totals, last
-activity, and ban status across all projects. Search client IDs or use the
-pagination controls. Select a client ID to open a bookmarkable detail view with
+activity, associated projects, and ban status across all projects. Search client
+IDs or use the pagination controls. Select a client ID to open a bookmarkable detail view with
 its event-type counts, percentage distribution, and a chart of its top 10 types.
 This page is built in; it does not create or modify saved dashboards.
+
+Use the **Project** filter (or click a project in the **Projects** column) to
+scope totals, last activity, pagination, and client event distributions to one
+project. A client remains a single row; **All projects** lists every project
+with retained events for that client. The selected project is kept in the URL,
+including on client detail pages, reloads, and the back-to-clients link.
+Bans remain global regardless of the filter. Banned IDs without retained events
+appear only in **All projects**.
 
 Counts represent stored, accepted telemetry events, not HTTP batch envelopes
 or rejected attempts. Each accepted event in a batch counts individually;
@@ -90,7 +98,8 @@ Ban updates and ingestion use serialized SQLite write transactions, so requests
 processed after a ban commits cannot insert events for that client.
 
 The signed-in admin API exposes `GET /api/moderation/clients` (optional `search`,
-`limit` from 1-100, and `offset`), `GET /api/moderation/client?client_id=...`, and
+`limit` from 1-100, `offset`, and `project_id`), `GET /api/moderation/client?client_id=...`
+(also accepts `project_id`), and
 CSRF-protected `PATCH /api/moderation/client` with
 `{"client_id":"device-123","banned":true}` (or `false` to unban).
 

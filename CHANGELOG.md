@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Show associated projects in the moderation client table and add a persistent
+  project filter for client totals, activity timestamps, and event distributions.
+  Keep client bans global while filtering displayed activity.
+
 - Add a built-in Moderation page with searchable, paginated client activity,
   per-client event-type distributions, and persistent global ban/unban controls.
   Reject banned client IDs with 403 on all ingestion routes (per-event results

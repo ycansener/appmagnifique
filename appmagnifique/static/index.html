@@ -93,12 +93,12 @@
         </section>
       </section>
       <section id="moderation-page" aria-label="Moderation page" hidden>
-        <p>Counts represent accepted telemetry events, including individual events in batches, across all projects. Rejected requests are not counted. Client IDs are caller-supplied identifiers, not verified app identities.</p>
+        <p>Counts represent accepted telemetry events, including individual events in batches. Use the project filter to scope the activity shown. Rejected requests are not counted. Client IDs are caller-supplied identifiers, not verified app identities.</p>
+        <form id="moderation-filter" class="filters"><label>Project<select id="moderation-project" aria-label="Moderation project"><option value="">All projects</option></select></label><label id="moderation-search-field">Search client IDs<input id="moderation-search" maxlength="256" type="search" placeholder="Find a client ID"></label><button data-icon="funnel" aria-label="Apply moderation filters"></button></form>
         <p id="moderation-loading" role="status" hidden>Loading clients...</p>
         <section id="moderation-list" class="panel card" hidden>
           <div class="heading"><div><h2>Clients</h2><p>Select a client ID to inspect its event distribution. Bans apply across all projects and preserve existing telemetry.</p></div></div>
-          <form id="moderation-filter" class="filters"><label>Search client IDs<input id="moderation-search" maxlength="256" type="search" placeholder="Find a client ID"></label><button data-icon="search" aria-label="Search clients"></button></form>
-          <div class="table-responsive"><table class="moderation-table"><caption class="visually-hidden">Telemetry clients and moderation status</caption><thead><tr><th scope="col">Client ID</th><th scope="col">Events received</th><th scope="col">Last received</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead><tbody id="moderation-clients"></tbody></table></div>
+          <div class="table-responsive"><table class="moderation-table"><caption class="visually-hidden">Telemetry clients and moderation status</caption><thead><tr><th scope="col">Client ID</th><th scope="col">Projects</th><th scope="col">Events received</th><th scope="col">Last received</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead><tbody id="moderation-clients"></tbody></table></div>
           <p id="moderation-empty" class="empty" hidden>No clients found.</p>
           <div class="heading moderation-pagination"><p id="moderation-range" role="status"></p><div class="actions"><button id="moderation-previous" data-icon="chevron-left" aria-label="Previous clients"></button><button id="moderation-next" data-icon="chevron-right" aria-label="Next clients"></button></div></div>
         </section>

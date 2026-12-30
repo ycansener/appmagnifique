@@ -417,6 +417,11 @@ class Handler(BaseHTTPRequestHandler):
             raise APIError(405, "Use GET to list/view clients or PATCH to change a client's ban.")
         with self.server.store.connect() as db:
             db.execute("BEGIN IMMEDIATE" if method == "PATCH" else "BEGIN")
+            project_id = query.get("project_id", [""])[0] if method == "GET" else ""
+            if project_id and not db.execute("SELECT 1 FROM projects WHERE id = ?", (project_id,)).fetchone():
+                raise APIError(404, "Project not found.")
+            project_scope = " AND project_id = ?" if project_id else ""
+            project_params = [project_id] if project_id else []
             if method == "PATCH":
                 data = self.body()
                 if not isinstance(data, dict) or set(data) != {"client_id", "banned"} or type(data["banned"]) is not bool:
@@ -436,36 +441,49 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError()
                 except ValueError:
                     raise APIError(400, "Limit must be 1-100, offset a nonnegative integer, and search at most 256 characters.")
-                clients = """WITH clients AS (
-                    SELECT client_id FROM telemetry WHERE client_id IS NOT NULL AND client_id != ''
-                    UNION SELECT client_id FROM client_bans
-                ) """
+                source = "SELECT DISTINCT client_id FROM telemetry WHERE client_id IS NOT NULL AND client_id != ''"
+                source += project_scope
+                if not project_id:
+                    source += " UNION SELECT client_id FROM client_bans"
+                clients = f"WITH clients AS ({source}) "
                 total = db.execute(clients + "SELECT COUNT(*) FROM clients WHERE instr(client_id, ?) > 0",
-                                   (search,)).fetchone()[0]
-                rows = db.execute(clients + """
+                                   [*project_params, search]).fetchone()[0]
+                join_scope = " AND t.project_id = ?" if project_id else ""
+                rows = db.execute(clients + f"""
                     SELECT c.client_id, COUNT(t.id) AS event_count,
                            MIN(t.received_at) AS first_received_at, MAX(t.received_at) AS last_received_at,
                            b.banned_at
-                    FROM clients c LEFT JOIN telemetry t ON t.client_id = c.client_id
+                    FROM clients c LEFT JOIN telemetry t ON t.client_id = c.client_id {join_scope}
                     LEFT JOIN client_bans b ON b.client_id = c.client_id
                     WHERE instr(c.client_id, ?) > 0
                     GROUP BY c.client_id ORDER BY event_count DESC, c.client_id LIMIT ? OFFSET ?
-                """, (search, limit, offset)).fetchall()
-                result = {"clients": [{**dict(row), "banned": row["banned_at"] is not None} for row in rows],
-                          "total": total, "limit": limit, "offset": offset}
+                """, [*project_params, *project_params, search, limit, offset]).fetchall()
+                projects = {row["client_id"]: [] for row in rows}
+                if rows:
+                    placeholders = ",".join("?" for _ in rows)
+                    for project in db.execute(f"""SELECT DISTINCT t.client_id, p.id, p.name
+                            FROM telemetry t JOIN projects p ON p.id = t.project_id
+                            WHERE t.client_id IN ({placeholders}) {join_scope}
+                            ORDER BY p.name, p.id""", [*projects, *project_params]):
+                        projects[project["client_id"]].append({"id": project["id"], "name": project["name"]})
+                result = {"clients": [{**dict(row), "banned": row["banned_at"] is not None,
+                                       "projects": projects[row["client_id"]]} for row in rows],
+                          "total": total, "limit": limit, "offset": offset, "project_id": project_id or None}
             else:
                 client_id = self.validate_client_id(query.get("client_id", [""])[0])
-                row = db.execute("""SELECT COUNT(*) AS event_count, MIN(received_at) AS first_received_at,
-                                    MAX(received_at) AS last_received_at FROM telemetry WHERE client_id = ?""",
-                                 (client_id,)).fetchone()
+                row = db.execute(f"""SELECT COUNT(*) AS event_count, MIN(received_at) AS first_received_at,
+                                    MAX(received_at) AS last_received_at FROM telemetry WHERE client_id = ? {project_scope}""",
+                                 [client_id, *project_params]).fetchone()
                 ban = db.execute("SELECT banned_at FROM client_bans WHERE client_id = ?", (client_id,)).fetchone()
-                if not row["event_count"] and not ban:
+                if not row["event_count"] and not ban and not (project_id and db.execute(
+                        "SELECT 1 FROM telemetry WHERE client_id = ? LIMIT 1", (client_id,)).fetchone()):
                     raise APIError(404, "Client not found.")
-                types = db.execute("""SELECT type, COUNT(*) AS event_count FROM telemetry
-                                      WHERE client_id = ? GROUP BY type ORDER BY event_count DESC, type""",
-                                   (client_id,)).fetchall()
+                types = db.execute(f"""SELECT type, COUNT(*) AS event_count FROM telemetry
+                                      WHERE client_id = ? {project_scope} GROUP BY type ORDER BY event_count DESC, type""",
+                                   [client_id, *project_params]).fetchall()
                 result = {"client_id": client_id, **dict(row), "banned": ban is not None,
-                          "banned_at": ban["banned_at"] if ban else None, "event_types": [dict(item) for item in types]}
+                          "banned_at": ban["banned_at"] if ban else None, "event_types": [dict(item) for item in types],
+                          "project_id": project_id or None}
         return self.reply(200, result)
 
     def dashboard_folder_route(self, path):

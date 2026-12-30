@@ -515,8 +515,9 @@ async function main() {
     await clients.getByRole("link", { name: "browser-client", exact: true }).waitFor();
     assert.equal(await clients.locator("tr").count(), 2);
     const clientRow = clients.locator("tr").filter({ has: page.getByRole("link", { name: "browser-client", exact: true }) });
-    assert.equal(await clientRow.locator("td").nth(1).textContent(), "3");
-    assert.equal(await clientRow.locator("td").nth(3).textContent(), "Allowed");
+    assert.equal(await clientRow.locator("td").nth(1).textContent(), "Browser project");
+    assert.equal(await clientRow.locator("td").nth(2).textContent(), "3");
+    assert.equal(await clientRow.locator("td").nth(4).textContent(), "Allowed");
     await clientRow.getByRole("link", { name: "browser-client", exact: true }).click();
     await page.locator("#moderation-detail").waitFor({ state: "visible" });
     assert.equal(new URL(page.url()).searchParams.get("client_id"), "browser-client");
@@ -551,9 +552,9 @@ async function main() {
     assert.ok((await page.locator("#moderation-client-summary").textContent()).startsWith("3 accepted events"));
     await page.getByRole("link", { name: "Back to clients", exact: true }).click();
     await clientRow.getByRole("button", { name: "Unban client browser-client", exact: true }).waitFor();
-    assert.equal(await clientRow.locator("td").nth(3).textContent(), "Banned");
+    assert.equal(await clientRow.locator("td").nth(4).textContent(), "Banned");
     await page.getByLabel("Search client IDs", { exact: true }).fill("browser-");
-    await page.getByRole("button", { name: "Search clients", exact: true }).click();
+    await page.getByRole("button", { name: "Apply moderation filters", exact: true }).click();
     await page.waitForFunction(() => document.querySelectorAll("#moderation-clients tr").length === 1);
     assert.equal(new URL(page.url()).searchParams.get("search"), "browser-");
     assert.equal(await page.getByRole("button", { name: "Previous clients", exact: true }).isDisabled(), true);
@@ -562,7 +563,7 @@ async function main() {
     await clientRow.getByRole("button", { name: "Ban client browser-client", exact: true }).waitFor();
     await sendAdditionalEvent("browser.other", {});
     await page.getByRole("button", { name: "Refresh", exact: true }).click();
-    await clientRow.locator("td").nth(1).filter({ hasText: /^4$/ }).waitFor();
+    await clientRow.locator("td").nth(2).filter({ hasText: /^4$/ }).waitFor();
     await page.goto(`${base}/moderation?limit=1`);
     await clientRow.getByRole("link", { name: "browser-client", exact: true }).waitFor();
     await page.getByRole("button", { name: "Next clients", exact: true }).click();
@@ -579,6 +580,39 @@ async function main() {
     await page.locator("#moderation-detail").waitFor({ state: "visible" });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await page.setViewportSize({ width: 1280, height: 720 });
+    const allProjects = (await (await page.request.get(`${base}/api/projects`)).json()).projects;
+    const otherProject = allProjects.find((project) => project.name === "Other project");
+    assert.equal((await page.request.patch(`${base}/api/projects/${otherProject.id}`, {
+      headers: { "X-CSRF-Token": await page.evaluate(() => csrf) },
+      data: { allowed_event_types: ["other.project"] },
+    })).status(), 200);
+    assert.equal((await request(endpoint, {
+      method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer other-project-environment-secret" },
+      body: JSON.stringify({ ...blockedEvent, type: "other.project", payload: {} }),
+    })).statusCode, 201);
+    await page.getByRole("button", { name: "Refresh", exact: true }).click();
+    await page.locator("#moderation-client-summary").filter({ hasText: /^5 accepted events across all projects/ }).waitFor();
+    await page.getByLabel("Moderation project", { exact: true }).selectOption(otherProject.id);
+    await page.locator("#moderation-client-summary").filter({ hasText: /^1 accepted events in Other project/ }).waitFor();
+    assert.equal(new URL(page.url()).searchParams.get("project_id"), otherProject.id);
+    assert.deepEqual(await page.locator("#moderation-distribution tr").evaluateAll((rows) =>
+      rows.map((row) => [...row.cells].map((cell) => cell.textContent))), [["other.project", "1", "100.0%"]]);
+    await page.reload();
+    await page.locator("#moderation-detail").waitFor({ state: "visible" });
+    assert.equal(await page.getByLabel("Moderation project", { exact: true }).inputValue(), otherProject.id);
+    await page.getByRole("link", { name: "Back to clients", exact: true }).click();
+    await clientRow.locator("td").nth(2).filter({ hasText: /^1$/ }).waitFor();
+    assert.equal(await clients.locator("tr").count(), 1);
+    assert.equal(await clientRow.locator("td").nth(1).textContent(), "Other project");
+    await page.getByLabel("Moderation project", { exact: true }).selectOption("");
+    await clientRow.locator("td").nth(2).filter({ hasText: /^5$/ }).waitFor();
+    assert.equal(await clientRow.locator("td").nth(1).getByRole("link").count(), 2);
+    await clientRow.locator("td").nth(1).getByRole("link", { name: "Browser project", exact: true }).click();
+    await clientRow.locator("td").nth(2).filter({ hasText: /^4$/ }).waitFor();
+    assert.equal(await page.getByLabel("Moderation project", { exact: true }).locator("option:checked").textContent(), "Browser project");
+    await clientRow.getByRole("link", { name: "browser-client", exact: true }).click();
+    await page.locator("#moderation-client-summary").filter({ hasText: /^4 accepted events in Browser project/ }).waitFor();
+    assert.equal(await page.locator("#moderation-distribution tr").count(), 3);
     const timePositions = await page.evaluate(() => {
       const container = document.createElement("div");
       ChartRenderer.render(container, { chart_type: "line", group_by: "time", title: "Time axis", color: "#086f68" }, {

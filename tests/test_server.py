@@ -712,6 +712,8 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(listing["total"], 3)
         self.assertEqual([(row["client_id"], row["event_count"]) for row in listing["clients"]], [("alpha", 4)])
         self.assertFalse(listing["clients"][0]["banned"])
+        self.assertEqual(listing["clients"][0]["projects"],
+                         [{"id": first["id"], "name": first["name"]}, {"id": second["id"], "name": second["name"]}])
         self.assertEqual(self.request("GET", "/api/moderation/clients?limit=1&offset=1")[1]["clients"][0]["client_id"], "beta")
         detail = self.request("GET", "/api/moderation/client?client_id=alpha")[1]
         self.assertEqual(detail["event_count"], 4)
@@ -725,6 +727,44 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(self.request("GET", "/api/moderation/clients?" + query)[0], 400)
         self.assertEqual(self.request("GET", "/api/moderation/client")[0], 400)
         self.assertEqual(self.request("GET", "/api/moderation/client?client_id=missing")[0], 404)
+
+    def test_moderation_project_filter_scopes_counts_projects_and_distribution(self):
+        self.login()
+        first, second, empty = self.project(), self.project("Second"), self.project("Empty")
+        for project, client, event_type in ((first, "shared", "request"), (first, "shared", "other"),
+                                             (first, "first-only", "request"), (second, "shared", "event")):
+            self.ingest(project, {"client_id": client, "type": event_type, "payload": {}})
+        first_url = "/api/moderation/clients?" + urlencode({"project_id": first["id"], "limit": 1})
+        listing = self.request("GET", first_url)[1]
+        self.assertEqual(listing["total"], 2)
+        self.assertEqual([(row["client_id"], row["event_count"]) for row in listing["clients"]], [("shared", 2)])
+        self.assertEqual(listing["clients"][0]["projects"], [{"id": first["id"], "name": first["name"]}])
+        self.assertEqual(self.request("GET", first_url + "&offset=1")[1]["clients"][0]["client_id"], "first-only")
+        second_url = "/api/moderation/clients?" + urlencode({"project_id": second["id"], "search": "shared"})
+        listing = self.request("GET", second_url)[1]
+        self.assertEqual(listing["total"], 1)
+        self.assertEqual(listing["clients"][0]["event_count"], 1)
+        self.assertEqual(listing["clients"][0]["projects"], [{"id": second["id"], "name": second["name"]}])
+        detail_url = "/api/moderation/client?" + urlencode({"project_id": second["id"], "client_id": "shared"})
+        detail = self.request("GET", detail_url)[1]
+        self.assertEqual((detail["event_count"], detail["project_id"]), (1, second["id"]))
+        self.assertEqual(detail["event_types"], [{"type": "event", "event_count": 1}])
+        unfiltered = self.request("GET", "/api/moderation/client?client_id=shared")[1]
+        self.assertEqual(unfiltered["event_count"], 3)
+        self.request("PATCH", "/api/moderation/client", {"client_id": "shared", "banned": True})
+        self.assertTrue(self.request("GET", detail_url)[1]["banned"])
+        self.assertTrue(self.request("GET", first_url)[1]["clients"][0]["banned"])
+        for project in (first, second):
+            self.assertEqual(self.ingest(project, {"client_id": "shared", "type": "request", "payload": {}})[0], 403)
+        self.assertEqual(self.request("GET", "/api/moderation/clients?project_id=" + empty["id"])[1]["clients"], [])
+        detail = self.request("GET", "/api/moderation/client?" + urlencode(
+            {"project_id": empty["id"], "client_id": "first-only"}))[1]
+        self.assertEqual((detail["event_count"], detail["event_types"]), (0, []))
+        self.request("PATCH", "/api/moderation/client", {"client_id": "orphan", "banned": True})
+        self.assertEqual(self.request("GET", "/api/moderation/clients?search=orphan")[1]["clients"][0]["projects"], [])
+        self.assertEqual(self.request("GET", second_url.replace("search=shared", "search=orphan"))[1]["clients"], [])
+        for path in ("/api/moderation/clients?project_id=missing", "/api/moderation/client?client_id=shared&project_id=missing"):
+            self.assertEqual(self.request("GET", path)[0], 404)
 
     def test_moderation_bans_reject_all_ingestion_routes_and_preserve_history(self):
         self.login()
