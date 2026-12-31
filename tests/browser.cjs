@@ -678,6 +678,50 @@ async function main() {
       return [...container.querySelectorAll("circle")].map((point) => Number(point.getAttribute("cx")));
     });
     assert.ok(timePositions[1] - timePositions[0] < (timePositions[2] - timePositions[1]) / 50);
+    console.log("Checking Y-axis labels in left and right half-width charts.");
+    await page.evaluate(() => {
+      const grid = document.createElement("div");
+      grid.id = "axis-regression"; grid.className = "dashboard-grid";
+      document.querySelector("#moderation-detail").append(grid);
+      for (const [type, values] of [
+        ["bar", [12345678.125, 123456789.625]],
+        ["line", [-987654321.125, 3]],
+        ["area", [-Number.MAX_VALUE, Number.MAX_VALUE]],
+      ]) {
+        const panel = document.createElement("section"); panel.className = "graph-panel";
+        const chart = document.createElement("div"); chart.className = "graph-content";
+        panel.append(chart); grid.append(panel);
+        ChartRenderer.render(chart, { chart_type: type, group_by: "time", title: "Axis regression", color: "#086f68" }, {
+          points: values.map((value, index) => ({ label: `2026-12-27T0${index + 8}:00:00Z`, value })),
+        });
+      }
+    });
+    const checkAxisBounds = async () => {
+      const axes = await page.locator("#axis-regression .chart-svg").evaluateAll((charts) =>
+        charts.map((svg) => ({
+          plotLeft: Number(svg.querySelector("line").getAttribute("x1")),
+          ticks: [...svg.querySelectorAll(".chart-label")].slice(0, 5).map((label) => {
+            const box = label.getBBox();
+            return { text: label.textContent, left: box.x, right: box.x + box.width, width: box.width };
+          }),
+        })));
+      for (const axis of axes) for (const tick of axis.ticks) {
+        assert.ok(tick.width > 0 && tick.left >= 8 && tick.right <= axis.plotLeft,
+          `Y-axis label must remain inside its chart gutter: ${JSON.stringify(tick)}`);
+      }
+    };
+    const panels = await page.locator("#axis-regression .graph-panel").evaluateAll((items) =>
+      items.map((item) => { const box = item.getBoundingClientRect(); return { left: box.left, right: box.right }; }));
+    assert.ok(panels[1].left > panels[0].right, "Regression must exercise actual left and right half-page panels");
+    await checkAxisBounds();
+    await themeToggle.click();
+    await checkAxisBounds();
+    await themeToggle.click();
+    await page.setViewportSize({ width: 320, height: 700 });
+    await checkAxisBounds();
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.evaluate(() => document.getElementById("axis-regression").remove());
     console.log("Checking incoming request history and shared chart hover.");
     for (let index = 0; index < 27; index++) {
       assert.equal((await request(`${base}/incoming-fixture/${index}?token=private-browser-query`)).statusCode, 404);

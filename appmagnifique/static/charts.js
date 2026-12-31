@@ -153,18 +153,27 @@ const ChartRenderer = (() => {
       });
       container.append(hoverPlot(svg, series, ["All values"]), legend); return;
     }
-    const left = 72, top = 20, width = 540, height = 215;
     const minimum = points.reduce((value, point) => Math.min(value, point.value), 0);
     let maximum = points.reduce((value, point) => Math.max(value, point.value), 0);
     if (minimum === maximum) maximum = minimum + 1;
     const magnitude = Math.max(Math.abs(minimum), Math.abs(maximum), 1);
     const normalizedMinimum = minimum / magnitude, normalizedMaximum = maximum / magnitude;
+    const ticks = Array.from({ length: 5 }, (_, index) => {
+      const value = (normalizedMinimum + (normalizedMaximum - normalizedMinimum) * index / 4) * magnitude;
+      const full = format(value);
+      return { value, label: full.length > 18
+        ? value.toLocaleString(undefined, { notation: "scientific", maximumFractionDigits: 4 }) : full };
+    });
+    const measure = document.createElement("canvas").getContext("2d");
+    if (measure) measure.font = "11px system-ui";
+    for (const tick of ticks) tick.width = measure ? measure.measureText(tick.label).width : tick.label.length * 7;
+    const labelWidth = ticks.reduce((width, tick) => Math.max(width, tick.width), 0);
+    const left = Math.max(72, Math.ceil(labelWidth) + 20), top = 20, width = 640 - left - 28, height = 215;
     const y = (value) => top + height * (1 - ((value / magnitude - normalizedMinimum) / (normalizedMaximum - normalizedMinimum)));
-    for (let index = 0; index <= 4; index++) {
-      const value = (minimum / magnitude + (maximum / magnitude - minimum / magnitude) * index / 4) * magnitude;
+    for (const { value, label } of ticks) {
       const position = y(value);
       svg.append(svgNode("line", { x1: left, x2: left + width, y1: position, y2: position, stroke: "var(--line)" }),
-        svgNode("text", { x: left - 8, y: position + 4, "text-anchor": "end", class: "chart-label" }, format(value)));
+        svgNode("text", { x: left - 8, y: position + 4, "text-anchor": "end", class: "chart-label" }, label));
     }
     const labels = [...new Set(points.map((point) => point.label))];
     const validTimes = config.group_by === "time" && labels.every((label) => Number.isFinite(Date.parse(label)));
