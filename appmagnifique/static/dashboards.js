@@ -212,6 +212,9 @@ function renderDashboardTree(focusedOrder = document.activeElement?.dataset.orde
       const page = entry;
       const item = element("li", "", "explorer-page-row");
       const link = element("a", page.name, "explorer-page");
+      const icon = element("i", "", "bi bi-globe2");
+      icon.setAttribute("aria-hidden", "true");
+      link.prepend(icon);
       link.href = `#dashboard=${page.id}`;
       link.dataset.pageId = page.id;
       link.title = `${page.name} (${page.panel_count} graphs)`;

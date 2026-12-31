@@ -147,7 +147,7 @@ dialog::backdrop{background:#172b3680}
 .explorer-page-row>.icon-button,.explorer-folder>summary>.icon-button{flex:0 0 36px;width:36px;min-width:36px;height:44px;font-size:17px;border-color:transparent;background:transparent;color:inherit}
 .explorer-page-row>.icon-button:hover,.explorer-folder>summary>.icon-button:hover{background:var(--subtle);border-color:var(--line)}
 .explorer-page{display:block;flex:1;min-width:0;color:var(--ink);padding:12px 8px;text-decoration:none;border-radius:6px;font-size:13px;overflow-wrap:anywhere}
-.explorer-page::before{content:"";display:inline-block;width:7px;height:9px;margin-right:8px;border:1px solid currentColor;border-radius:1px}
+.explorer-page>.bi{margin-right:8px}
 .explorer-page:hover{background:var(--subtle);color:var(--ink)}
 .explorer-page[aria-current="page"]{background:var(--action-bg);color:white}
 .reordering .explorer-page-row>.icon-button,.reordering .explorer-folder>summary>.icon-button{flex-basis:30px;width:30px;min-width:30px}

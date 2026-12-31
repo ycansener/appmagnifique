@@ -289,6 +289,24 @@ async function main() {
     await page.getByText("New items in: All dashboards / Initial project", { exact: true }).waitFor();
     await createLibraryItem("page", "Browser dashboard");
     await page.getByText("This page is empty. Add a graph to visualize an event metric.").waitFor();
+    const checkPageIcon = async (name) => {
+      const link = page.getByRole("navigation", { name: "Dashboard pages" }).getByRole("link", { name, exact: true });
+      const icon = link.locator("i.bi-globe2");
+      assert.equal(await icon.isVisible(), true);
+      assert.equal(await icon.getAttribute("aria-hidden"), "true");
+      const appearance = await icon.evaluate(async (item) => {
+        await document.fonts.ready;
+        const glyph = getComputedStyle(item, "::before");
+        return { glyph: glyph.content, font: glyph.fontFamily, loaded: document.fonts.check("13px bootstrap-icons"),
+          marker: getComputedStyle(item.parentElement, "::before").content,
+          color: getComputedStyle(item).color, linkColor: getComputedStyle(item.parentElement).color };
+      });
+      assert.match(appearance.font, /bootstrap-icons/);
+      assert.ok(appearance.loaded && !["none", "normal", '""'].includes(appearance.glyph), "Globe glyph must be loaded");
+      assert.equal(appearance.marker, "none", "Old square marker must not accompany the globe");
+      assert.equal(appearance.color, appearance.linkColor);
+    };
+    await checkPageIcon("Browser dashboard");
     for (const chartType of ["bar", "line", "area", "pie", "table", "stat"]) {
       console.log(`Checking ${chartType} dashboard panel.`);
       await page.getByRole("button", { name: "Add graph", exact: true }).click();
@@ -355,6 +373,7 @@ async function main() {
     assert.equal(await page.locator("#page-title").evaluate((heading) => getComputedStyle(heading).color), lightPalette.heading);
     const lightCharts = await chartPalette();
     for (const component of ["table", "grid", "label"]) assert.notEqual(darkCharts[component], lightCharts[component]);
+    await checkPageIcon("Browser dashboard");
     await checkBarBounds(barCard.locator(".chart-svg"));
     const lightExplorer = await explorerPalette();
     for (const component of Object.keys(darkExplorer)) {
@@ -468,6 +487,7 @@ async function main() {
     await createLibraryItem("folder", "Ordering nested");
     await page.getByRole("button", { name: "All dashboards", exact: true }).click();
     await createLibraryItem("page", "Ordering root page");
+    await checkPageIcon("Ordering root page");
     const rootOrder = () => page.locator("#dashboard-tree > ul > li").evaluateAll((rows) =>
       rows.map((row) => row.querySelector(":scope > details > summary > .explorer-name, :scope > a").textContent));
     const nestedOrder = () => tree.locator("details").filter({
