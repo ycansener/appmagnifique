@@ -81,11 +81,11 @@ async function main() {
     const expectPage = async (name) => {
       await page.locator(`#${name}-page`).waitFor({ state: "visible" });
       assert.equal(new URL(page.url()).pathname, `/${name}`);
-      const title = name[0].toUpperCase() + name.slice(1);
+      const title = name === "incoming-requests" ? "Incoming Requests" : name[0].toUpperCase() + name.slice(1);
       assert.equal(await page.title(), `${title} \u00b7 appmagnifique`);
       await page.getByRole("heading", { name: title, exact: true }).waitFor();
       assert.equal(await page.locator('#portal-nav [aria-current="page"]').getAttribute("href"), `/${name}`);
-      for (const other of ["projects", "dashboards", "events", "moderation"].filter((other) => other !== name)) {
+      for (const other of ["projects", "dashboards", "events", "incoming-requests", "moderation"].filter((other) => other !== name)) {
         assert.equal(await page.locator(`#${other}-page`).isVisible(), false);
       }
     };
@@ -678,6 +678,98 @@ async function main() {
       return [...container.querySelectorAll("circle")].map((point) => Number(point.getAttribute("cx")));
     });
     assert.ok(timePositions[1] - timePositions[0] < (timePositions[2] - timePositions[1]) / 50);
+    console.log("Checking incoming request history and shared chart hover.");
+    for (let index = 0; index < 27; index++) {
+      assert.equal((await request(`${base}/incoming-fixture/${index}?token=private-browser-query`)).statusCode, 404);
+    }
+    const incomingLoaded = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === "/api/incoming-requests" && response.status() === 200);
+    await page.getByRole("navigation", { name: "Portal pages" }).getByRole("link", { name: "Incoming Requests", exact: true }).click();
+    const incomingData = await (await incomingLoaded).json();
+    await page.locator("#incoming-results").waitFor({ state: "visible" });
+    await expectPage("incoming-requests");
+    const navigationOrder = await page.locator("#portal-nav a").evaluateAll((links) => links.map((link) => link.pathname));
+    assert.equal(navigationOrder.indexOf("/incoming-requests") + 1, navigationOrder.indexOf("/moderation"));
+    assert.ok(incomingData.chart.series.length >= 3);
+    assert.equal(await page.locator("#incoming-chart .chart-svg polyline").count(), incomingData.chart.series.length);
+    const incomingSvg = page.locator("#incoming-chart .chart-svg");
+    await incomingSvg.scrollIntoViewIfNeeded();
+    const incomingBounds = await incomingSvg.boundingBox();
+    await page.mouse.move(incomingBounds.x + incomingBounds.width * 585 / 640,
+      incomingBounds.y + incomingBounds.height * 228 / 290);
+    const hover = page.locator("#incoming-chart .chart-hover");
+    await hover.waitFor({ state: "visible" });
+    const hoverValues = await hover.locator("li strong").allTextContents();
+    const expectedHover = incomingData.chart.series.map((series) => series.values.at(-1)).sort((a, b) => b - a);
+    assert.deepEqual(hoverValues.map((value) => Number(value.replaceAll(",", ""))), expectedHover);
+    await page.mouse.move(incomingBounds.x + incomingBounds.width * 99 / 640,
+      incomingBounds.y + incomingBounds.height * 228 / 290);
+    assert.deepEqual(await hover.locator("li strong").allTextContents(), incomingData.chart.series.map(() => "0"));
+    await incomingSvg.focus();
+    await page.keyboard.press("ArrowRight");
+    assert.equal(await hover.locator("b").textContent(), incomingData.chart.labels[1]);
+    await page.keyboard.press("Escape");
+    await hover.waitFor({ state: "hidden" });
+    await page.setViewportSize({ width: 320, height: 700 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.getByLabel("Incoming requests project", { exact: true }).selectOption("none");
+    await page.getByLabel("HTTP status", { exact: true }).fill("404");
+    await page.getByLabel("Requests per page", { exact: true }).selectOption("25");
+    const incomingFiltered = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === "/api/incoming-requests" && response.status() === 200);
+    await page.getByRole("button", { name: "Apply incoming request filters", exact: true }).click();
+    const filteredIncoming = await (await incomingFiltered).json();
+    await page.locator("#incoming-results").waitFor({ state: "visible" });
+    assert.ok(filteredIncoming.total >= 27);
+    assert.equal(await page.locator("#incoming-rows tr").count(), 25);
+    assert.ok(!(await page.locator("#incoming-rows").textContent()).includes("private-browser-query"));
+    assert.ok(await page.locator("#incoming-rows tr").evaluateAll((rows) =>
+      rows.every((row) => row.cells[3].textContent === "404" && row.cells[4].textContent === "N/A"
+        && row.cells[5].textContent === "Not found.")));
+    assert.equal((await request(`${base}/incoming-fixture/late`)).statusCode, 404);
+    const incomingNext = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === "/api/incoming-requests" && response.status() === 200);
+    await page.getByRole("button", { name: "Next requests", exact: true }).click();
+    const nextIncoming = await (await incomingNext).json();
+    await page.locator("#incoming-results").waitFor({ state: "visible" });
+    assert.equal(nextIncoming.total, filteredIncoming.total);
+    assert.equal(nextIncoming.snapshot, filteredIncoming.snapshot);
+    assert.equal(await page.locator("#incoming-rows tr").count(), Math.min(25, filteredIncoming.total - 25));
+    assert.equal(new Set([...filteredIncoming.requests, ...nextIncoming.requests].map((entry) => entry.id)).size,
+      filteredIncoming.requests.length + nextIncoming.requests.length);
+    await page.reload();
+    await page.locator("#incoming-results").waitFor({ state: "visible" });
+    await expectPage("incoming-requests");
+    assert.equal(new URL(page.url()).searchParams.get("offset"), "25");
+    assert.equal(await page.getByLabel("Incoming requests project", { exact: true }).inputValue(), "none");
+    await page.getByRole("button", { name: "Previous requests", exact: true }).click();
+    await page.locator("#incoming-range").filter({ hasText: /^1-25 of/ }).waitFor();
+    const incomingProjectId = await page.evaluate(() => projectList.find((project) => project.name === "Browser project").id);
+    await page.getByLabel("Incoming requests project", { exact: true }).selectOption(incomingProjectId);
+    await page.getByLabel("HTTP status", { exact: true }).fill("201");
+    await page.getByRole("button", { name: "Apply incoming request filters", exact: true }).click();
+    await page.locator("#incoming-results").waitFor({ state: "visible" });
+    assert.ok(await page.locator("#incoming-rows tr").count());
+    assert.ok(await page.locator("#incoming-rows tr").evaluateAll((rows) =>
+      rows.every((row) => row.cells[3].textContent === "201" && row.cells[4].textContent === "Browser project")));
+    for (const type of ["bar", "area", "pie"]) {
+      await page.evaluate((type) => {
+        const container = document.createElement("div"); container.id = "hover-regression";
+        document.querySelector("#incoming-results").prepend(container);
+        ChartRenderer.render(container, { chart_type: type, group_by: "metric", title: "Shared hover", color: "#086f68" },
+          type === "pie" ? { points: [{ label: "Small", value: 2 }, { label: "Zero", value: 0 }, { label: "Large", value: 7 }] }
+            : { series: [{ name: "Small", points: [{ label: "Bucket", value: 2 }] },
+              { name: "Zero", points: [{ label: "Bucket", value: 0 }] },
+              { name: "Large", points: [{ label: "Bucket", value: 7 }] }] });
+      }, type);
+      await page.locator("#hover-regression .chart-svg").focus();
+      const sharedHover = page.locator("#hover-regression .chart-hover");
+      await sharedHover.waitFor({ state: "visible" });
+      assert.deepEqual(await sharedHover.locator("li strong").allTextContents(), ["7", "2", "0"]);
+      assert.deepEqual(await sharedHover.locator("li span").allTextContents(), ["Large", "Small", "Zero"]);
+      await page.evaluate(() => document.getElementById("hover-regression").remove());
+    }
     assert.equal(await page.getByRole("button", { name: "Pause", exact: true }).count(), 0);
     assert.equal((await request(`${base}/v1/projects/Other%20project/telemetry`, {
       method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${secret}` },
@@ -688,6 +780,8 @@ async function main() {
     assert.equal(await page.locator("#projects").textContent(), "");
     assert.equal(await page.locator("#moderation-clients").textContent(), "");
     assert.equal(await page.locator("#moderation-client-id").textContent(), "");
+    assert.equal(await page.locator("#incoming-rows").textContent(), "");
+    assert.equal(await page.locator("#incoming-chart").textContent(), "");
     await page.goBack();
     await page.locator("#login").waitFor({ state: "visible" });
     assert.equal(await page.locator("#portal").isVisible(), false);

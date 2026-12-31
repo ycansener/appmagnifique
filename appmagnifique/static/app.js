@@ -8,6 +8,7 @@ const portalPages = {
   projects: ["Projects", "Manage your projects and ingestion secrets."],
   dashboards: ["Dashboards", "Build and explore your saved telemetry dashboards."],
   events: ["Events", "Inspect and filter the telemetry arriving from your projects."],
+  "incoming-requests": ["Incoming Requests", "Inspect HTTP traffic, failures, and request volume across projects."],
   moderation: ["Moderation", "Inspect client activity and control telemetry access."],
 };
 const $ = (id) => document.getElementById(id);
@@ -35,6 +36,7 @@ function showLogin() {
   $("events").replaceChildren();
   resetDashboards();
   resetModeration();
+  resetIncomingRequests();
 }
 
 async function api(path, method = "GET", body) {
@@ -265,6 +267,7 @@ async function refresh(restoreFilters = false) {
     history.replaceState(null, "", `/events${query ? `?${query}` : ""}`);
     await loadEvents();
   } else if (portalPage === "dashboards") await loadDashboards();
+  else if (portalPage === "incoming-requests") await loadIncomingRequests(!restoreFilters);
   else if (portalPage === "moderation") await loadModeration();
 }
 

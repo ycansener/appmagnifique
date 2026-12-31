@@ -99,6 +99,12 @@ pre{background:var(--subtle);padding:16px;border-radius:8px;overflow:auto;max-he
 .graph-content{overflow-wrap:anywhere;min-height:120px}
 .graph-note{font-size:11px;margin:10px 0 0}
 .chart-svg{display:block;width:100%;height:auto}
+.chart-plot{position:relative}
+.chart-hover{position:absolute;top:8px;right:8px;max-width:min(360px,90%);max-height:70%;overflow:auto;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--ink);box-shadow:0 4px 16px #172b3620;font-size:12px;z-index:1}
+.chart-hover ul{list-style:none;padding:0;margin:6px 0 0}
+.chart-hover li{display:flex;justify-content:space-between;gap:14px;overflow-wrap:anywhere}
+.chart-hover strong{white-space:nowrap}
+.chart-hover-guide{stroke:var(--muted);stroke-dasharray:4 4;pointer-events:none}
 .chart-label{font:11px system-ui;fill:var(--muted)}
 .chart-stat{display:block;font-size:42px;overflow-wrap:anywhere}
 .chart-table-wrapper{overflow:auto;max-height:360px}

@@ -19,7 +19,7 @@ from unittest.mock import patch
 from urllib.parse import urlencode
 
 from appmagnifique.healthcheck import main as healthcheck
-from appmagnifique import dashboards
+from appmagnifique import dashboards, incoming
 from appmagnifique.config import listen_port, load_project_configuration, load_projects
 from appmagnifique.server import MAX_BODY, Server, Store, main
 
@@ -86,6 +86,124 @@ class ServerTests(unittest.TestCase):
         return self.request("POST", path,
                             event,
                             {"Authorization": "Bearer " + (secret if secret is not None else project["secret"])})
+
+    def wait_for_incoming(self, predicate):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            with self.store.connect() as db:
+                rows = [dict(row) for row in db.execute("SELECT * FROM incoming_requests")]
+            if predicate(rows):
+                return rows
+            time.sleep(0.01)
+        self.fail("Completed requests were not persisted in incoming request history.")
+
+    def test_incoming_requests_capture_failures_batches_and_exclude_credentials(self):
+        self.assertEqual(self.request("GET", "/api/incoming-requests")[0], 401)
+        self.login()
+        project = self.project()
+        self.assertEqual(self.ingest(project, secret_only=True)[0], 201)
+        self.assertEqual(self.ingest(project, {"type": "request", "payload": {}, "distro_id": ""},
+                                     secret_only=True)[0], 400)
+        self.assertEqual(self.ingest(project, {"type": "not-allowed", "payload": {}},
+                                     secret_only=True)[0], 403)
+        self.assertEqual(self.ingest(project, secret="private-invalid-secret", secret_only=True)[0], 401)
+        self.assertEqual(self.request("POST", "/v1/telemetry/batch",
+                                      {"events": [self.batch_event(), self.batch_event("rejected", type="unknown")]},
+                                      {"Authorization": "Bearer " + project["secret"]})[0], 200)
+        self.assertEqual(self.request("GET", "/missing?token=private-query-secret")[0], 404)
+        self.assertEqual(self.request("HEAD", "/health")[0], 501)
+        rows = self.wait_for_incoming(lambda rows:
+                                     len([row for row in rows if row["path"] == "/v1/telemetry"]) == 4
+                                     and any(row["path"] == "/v1/telemetry/batch" for row in rows)
+                                     and any(row["method"] == "HEAD" for row in rows)
+                                     and any(row["path"] == "/missing" for row in rows))
+        events = [row for row in rows if row["path"] == "/v1/telemetry"]
+        self.assertEqual({row["status"] for row in events}, {201, 400, 401, 403})
+        for row in events:
+            self.assertEqual(row["project_id"], None if row["status"] == 401 else project["id"])
+        batch = next(row for row in rows if row["path"] == "/v1/telemetry/batch")
+        self.assertEqual(batch["status"], 200)
+        self.assertIn("403: Event type is not accepted", batch["error_message"])
+        serialized = json.dumps(rows)
+        for private in (project["secret"], self.csrf, self.cookie, "private-invalid-secret", "private-query-secret",
+                        "test-public-key", "test-admin-password-long"):
+            self.assertNotIn(private, serialized)
+        status, result, _ = self.request("GET", "/api/incoming-requests?limit=100")
+        self.assertEqual(status, 200)
+        successful = next(row for row in result["requests"] if row["path"] == "/v1/telemetry" and row["status"] == 201)
+        self.assertEqual(successful["project_name"], project["name"])
+        self.assertEqual(successful["error_message"], "")
+        self.assertEqual(self.request("POST", "/api/incoming-requests", {})[0], 405)
+
+    def test_incoming_requests_zero_fill_filter_and_snapshot_pagination(self):
+        self.login()
+        first, second = self.project(), self.project("Second")
+        until = time.time() - 60
+        bucket = (int((until - 3600) // 60) + 2) * 60
+        for timestamp, project, status in (
+                (bucket + 1, (first["id"], first["name"]), 201),
+                (bucket + 2, (first["id"], first["name"]), 201),
+                (bucket + 121, (first["id"], first["name"]), 201),
+                (bucket + 61, (first["id"], first["name"]), 403),
+                (bucket + 1, (second["id"], second["name"]), 201),
+                (bucket + 1, None, 401), (bucket + 2, None, 401)):
+            incoming.record(self.store, timestamp, "POST", "/v1/telemetry", status, project, "")
+        query = {"project_id": first["id"], "range": 3600, "until": until, "limit": 2}
+        status, result, _ = self.request("GET", "/api/incoming-requests?" + urlencode(query))
+        self.assertEqual(status, 200)
+        self.assertEqual(result["total"], 4)
+        self.assertEqual({series["status"] for series in result["chart"]["series"]}, {201, 403})
+        self.assertEqual(sum(sum(series["values"]) for series in result["chart"]["series"]), 4)
+        for series in result["chart"]["series"]:
+            self.assertEqual(series["project_id"], first["id"])
+            self.assertEqual(len(series["values"]), len(result["chart"]["labels"]))
+            self.assertIn(0, series["values"])
+        self.assertIn(2, next(series["values"] for series in result["chart"]["series"] if series["status"] == 201))
+        query.update(status=201, snapshot=result["snapshot"])
+        first_page = self.request("GET", "/api/incoming-requests?" + urlencode(query))[1]
+        incoming.record(self.store, bucket + 62, "POST", "/late-request", 201, (first["id"], first["name"]), "")
+        second_page = self.request("GET", "/api/incoming-requests?" + urlencode({**query, "offset": 2}))[1]
+        self.assertEqual(first_page["total"], 3)
+        self.assertEqual(second_page["total"], 3)
+        pages = first_page["requests"] + second_page["requests"]
+        self.assertEqual(len(pages), 3)
+        self.assertEqual(len({entry["id"] for entry in pages}), 3)
+        self.assertTrue(all(entry["path"] != "/late-request" for entry in pages))
+        unknown = self.request("GET", "/api/incoming-requests?" + urlencode(
+            {"project_id": "none", "status": 401, "until": until, "range": 3600}))[1]
+        self.assertEqual(unknown["total"], 2)
+        self.assertTrue(all(entry["project_name"] == "N/A" for entry in unknown["requests"]))
+
+    def test_incoming_requests_retention_restart_and_deleted_project_history(self):
+        self.login()
+        project = self.project()
+        self.wait_for_incoming(lambda rows: any(row["path"] == "/api/projects" for row in rows)
+                               and any(row["path"] == "/api/login" for row in rows))
+        with patch.object(incoming, "MAX_REQUESTS", 3):
+            incoming.record(self.store, time.time() - 31 * 86400, "GET", "/expired", 200, None, "")
+            for index in range(5):
+                incoming.record(self.store, time.time() - 100 + index, "POST", "/retained", 201,
+                                (project["id"], project["name"]), "")
+            with self.store.connect() as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM incoming_requests").fetchone()[0], 3)
+                self.assertIsNone(db.execute("SELECT 1 FROM incoming_requests WHERE path = '/expired'").fetchone())
+        self.server.store = Store(self.path)
+        self.assertEqual(self.request("DELETE", f"/api/projects/{project['id']}")[0], 200)
+        result = self.request("GET", "/api/incoming-requests?" + urlencode(
+            {"project_id": project["id"], "status": 201}))[1]
+        self.assertEqual(result["total"], 3)
+        self.assertTrue(all(entry["project_name"] == project["name"] for entry in result["requests"]))
+        self.assertEqual(sum(result["chart"]["series"][0]["values"]), 3)
+
+    def test_incoming_requests_validate_filters(self):
+        self.login()
+        for query in ("range=12345", "range=0", "limit=0", "limit=101", "offset=-1", "offset=bad",
+                      "project_id=bad", "status=99", "status=600", "status=no", "until=nan", "until=inf",
+                      "until=1e100", "until=0", "snapshot=-1", "snapshot=99999999999999999999"):
+            with self.subTest(query=query):
+                self.assertEqual(self.request("GET", "/api/incoming-requests?" + query)[0], 400)
+        for path in ("/incoming-requests", "/incoming-requests.js"):
+            self.assertEqual(self.request("GET", path)[0], 200)
 
     def test_secret_only_ingestion_identifies_owner_and_requires_https_and_auth(self):
         self.login()

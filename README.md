@@ -44,7 +44,8 @@ enable [web-managed projects](#web-managed-projects).
 
 Use the navigation to switch between **Projects** (`/projects`) for onboarding
 and credentials, **Dashboards** (`/dashboards`) for saved dashboard pages and
-graphs, **Events** (`/events`) for the filterable event stream, and
+graphs, **Events** (`/events`) for the filterable event stream,
+**Incoming Requests** (`/incoming-requests`) for HTTP traffic and delivery errors, and
 **Moderation** (`/moderation`) for client activity and ingestion bans.
 The home URL opens Projects. Each page supports direct links, reloads, and
 browser back/forward navigation; signing in keeps you on the requested page.
@@ -61,6 +62,43 @@ run `npm ci` followed by `npm run vendor`.
 Use **Dark theme** above Sign out in the sidebar to switch between light and
 dark appearances. The choice is saved in this browser and applies across portal
 pages and sign-in; light is the default.
+
+### Incoming requests
+
+The fixed **Incoming Requests** page sits above Moderation. It shows a separate
+line for every observed project/HTTP-status pair, with zero-filled time buckets,
+and a paginated table of timestamps, paths, methods, response codes, projects,
+and error messages. Filter by project (including **N/A**), HTTP status, and the
+last hour, 24 hours, 7 days, or 30 days. Filters and pagination survive reloads.
+Paging uses a fixed time/ID snapshot so new requests do not shift page boundaries;
+use Refresh to include newer traffic.
+
+History covers HTTP responses handled by this service, including public assets,
+health checks, portal API calls, authentication failures, and unsupported methods.
+Project attribution comes from a recognized ingestion credential; requests with
+no recognized credential are **N/A**, not a caller-supplied project name. Valid
+credentials for a paused web-managed project are still attributable. Project
+deletion retains request history and its recorded project name.
+
+Counts are HTTP requests, **not accepted telemetry events**. A batch is one
+HTTP-200 request even when individual events fail: its error column summarizes
+the rejected event statuses/messages. This helps distinguish missing credentials,
+wrong endpoints, HTTPS requirements, and project event-type rejections.
+
+History starts on deployment, persists in the existing SQLite volume, and is
+pruned on writes to the newest 100,000 requests and the last 30 days. No headers,
+cookies, query strings, IP addresses, or request/response bodies are stored.
+Paths and server-generated errors are limited to 2,048 and 1,024 characters.
+Requests dropped before an HTTP response (including TLS handshake failures)
+are not recorded. History-write failures do not change ingestion responses.
+The signed-in, read-only API is `GET /api/incoming-requests`, with optional
+`project_id` (or `none`), `status`, `range` in seconds, `limit` (1-100), `offset`,
+and the returned `until`/`snapshot` pagination anchors.
+
+All plotted charts share a hover panel showing every series at the hovered
+time/category, sorted by descending value, including zero values. Pie charts show
+their category values together. Focus a chart and use the arrow keys to inspect
+time buckets; Escape dismisses the panel.
 
 ### Client moderation
 

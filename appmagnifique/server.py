@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import __version__, dashboards
+from . import __version__, dashboards, incoming
 from .config import listen_port, load_project_configuration
 from .storage import configure_container_storage
 
@@ -103,6 +103,7 @@ class Store:
             if "allowed_event_types" not in project_columns:
                 db.execute("ALTER TABLE projects ADD COLUMN allowed_event_types TEXT NOT NULL DEFAULT '[]'")
             dashboards.initialize(db)
+            incoming.initialize(db)
 
     def sync_projects(self, projects):
         credentials = {}
@@ -184,6 +185,33 @@ class APIError(Exception):
 class Handler(BaseHTTPRequestHandler):
     server_version = f"appmagnifique/{__version__}"
 
+    def handle_one_request(self):
+        self._request_received_at = time.time()
+        self._request_status = None
+        self._request_project = None
+        self._request_error = ""
+        try:
+            super().handle_one_request()
+        finally:
+            if self._request_status is not None:
+                try:
+                    path = urlsplit(getattr(self, "path", "")).path
+                except ValueError:
+                    path = "[invalid path]"
+                try:
+                    # Route transactions must close before opening the history writer.
+                    incoming.record(self.server.store, self._request_received_at,
+                                    self.command or "", path, self._request_status,
+                                    self._request_project, self._request_error)
+                except sqlite3.Error:
+                    logging.warning("Incoming request history could not be persisted.")
+
+    def send_response(self, code, message=None):
+        self._request_status = code
+        if code >= 400 and not self._request_error:
+            self._request_error = self.responses.get(code, ("Request failed",))[0]
+        super().send_response(code, message)
+
     def setup(self):
         self.request.settimeout(15)
         if isinstance(self.request, ssl.SSLSocket):
@@ -206,6 +234,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def reply(self, status, value, cookie=None, content_type="application/json"):
         body = json.dumps(value, allow_nan=False).encode() if content_type == "application/json" else value
+        if content_type == "application/json" and isinstance(value, dict):
+            if status >= 400:
+                self._request_error = value.get("error", "")
+            elif "results" in value:
+                failures = {(item["status"], item["error"]) for item in value["results"] if "error" in item}
+                self._request_error = "; ".join(f"{code}: {error}" for code, error in sorted(failures))
         self.send_response(status)
         self.send_header("Content-Type", content_type if content_type.startswith("font/") else content_type + "; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
@@ -345,17 +379,19 @@ class Handler(BaseHTTPRequestHandler):
             file, content_type = VENDOR_ASSETS[path]
             return self.reply(200, (STATIC / "vendor" / file).read_bytes(), content_type=content_type)
         if method == "GET" and path in (
-                "/", "/projects", "/dashboards", "/events", "/moderation",
-                "/app.js", "/dashboards.js", "/moderation.js", "/charts.js", "/theme.js", "/style.css",
+                "/", "/projects", "/dashboards", "/events", "/incoming-requests", "/moderation",
+                "/app.js", "/dashboards.js", "/incoming-requests.js", "/moderation.js", "/charts.js", "/theme.js", "/style.css",
                 "/favicon.svg", "/icon.svg", "/logo.svg", "/logo-dark.svg", "/site.webmanifest"):
             file, content_type = {
                 "/": ("index.html", "text/html"),
                 "/projects": ("index.html", "text/html"),
                 "/dashboards": ("index.html", "text/html"),
                 "/events": ("index.html", "text/html"),
+                "/incoming-requests": ("index.html", "text/html"),
                 "/moderation": ("index.html", "text/html"),
                 "/app.js": ("app.js", "text/javascript"),
                 "/dashboards.js": ("dashboards.js", "text/javascript"),
+                "/incoming-requests.js": ("incoming-requests.js", "text/javascript"),
                 "/moderation.js": ("moderation.js", "text/javascript"),
                 "/charts.js": ("charts.js", "text/javascript"),
                 "/theme.js": ("theme.js", "text/javascript"),
@@ -391,6 +427,16 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, {"ok": True}, self.cookie("", 0))
         if path in ("/api/moderation/clients", "/api/moderation/client"):
             return self.moderation_route(path, parse_qs(parsed.query))
+        if path == "/api/incoming-requests":
+            if method != "GET":
+                raise APIError(405, "Use GET to inspect incoming requests.")
+            try:
+                with self.server.store.connect() as db:
+                    db.execute("BEGIN")
+                    result = incoming.query(db, parse_qs(parsed.query))
+            except ValueError as error:
+                raise APIError(400, str(error)) from None
+            return self.reply(200, result)
         if path == "/api/projects":
             if method == "GET":
                 return self.projects()
@@ -678,17 +724,19 @@ class Handler(BaseHTTPRequestHandler):
             matches = [key for key, expected in managed.items() if hmac.compare_digest(digest, expected)]
             project_id = matches[0] if len(matches) == 1 else ""
         if project_id is None:
-            matches = db.execute("SELECT id, secret_hash, enabled FROM projects WHERE secret_hash = ? LIMIT 2",
+            matches = db.execute("SELECT id, name, secret_hash, enabled FROM projects WHERE secret_hash = ? LIMIT 2",
                                  (digest,)).fetchall()
             project = matches[0] if len(matches) == 1 else None
         else:
-            project = db.execute("SELECT id, secret_hash, enabled FROM projects WHERE id = ?", (project_id,)).fetchone()
+            project = db.execute("SELECT id, name, secret_hash, enabled FROM projects WHERE id = ?", (project_id,)).fetchone()
             if project is None:
-                matches = db.execute("SELECT id, secret_hash, enabled FROM projects WHERE name = ?", (project_id,)).fetchall()
+                matches = db.execute("SELECT id, name, secret_hash, enabled FROM projects WHERE name = ?", (project_id,)).fetchall()
                 project = matches[0] if len(matches) == 1 else None
         expected = (managed.get(project["id"], "0" * 64) if managed is not None
                     else project["secret_hash"]) if project else "0" * 64
         valid = bool(supplied) and hmac.compare_digest(digest, expected)
+        if project and valid:
+            self._request_project = (project["id"], project["name"])
         if not project or not valid or not project["enabled"] or (managed is not None and project["id"] not in managed):
             raise APIError(401, "Unknown, disabled, or unauthorized project.")
         return project["id"]
