@@ -302,7 +302,7 @@ async function main() {
       assert.equal(await page.locator('#graph-metric option[value="/message"]').count(), 1);
       await page.getByLabel("Graph metric", { exact: true }).selectOption("/duration");
       await page.getByLabel("Calculation", { exact: true }).selectOption(chartType === "table" ? "raw" : chartType === "line" ? "avg" : "sum");
-      await page.getByLabel("Group by", { exact: true }).selectOption(chartType === "pie" ? "metric" : "all");
+      await page.getByLabel("Group by", { exact: true }).selectOption(chartType === "pie" ? "metric" : chartType === "bar" ? "time" : "all");
       if (chartType === "pie") await page.getByLabel("Grouping metric", { exact: true }).selectOption("/status");
       if (chartType === "line") await page.getByLabel("Arithmetic formula (optional)", { exact: true }).fill('value / metric("/requests")');
       await page.getByLabel("Time range", { exact: true }).selectOption("0");
@@ -314,6 +314,24 @@ async function main() {
     await page.waitForFunction(() => document.querySelectorAll(".graph-note").length === 6);
     assert.equal(await page.locator(".graph-panel").count(), 6);
     assert.equal(await page.locator(".chart-stat").textContent(), "63");
+    const barCard = page.locator(".graph-panel").filter({ has: page.getByRole("heading", { name: "bar duration", exact: true }) });
+    const checkBarBounds = async (charts) => {
+      const bars = await charts.evaluateAll((items) => items.flatMap((svg) => {
+        const grid = svg.querySelector("line");
+        return [...svg.querySelectorAll("rect")].map((bar) => {
+          const box = bar.getBBox();
+          return { left: box.x, right: box.x + box.width, width: box.width,
+            plotLeft: Number(grid.getAttribute("x1")), plotRight: Number(grid.getAttribute("x2")) };
+        });
+      }));
+      assert.ok(bars.length > 0, "Bar regression must exercise visible bars");
+      for (const bar of bars) {
+        assert.ok(bar.width > 0 && bar.left >= bar.plotLeft && bar.right <= bar.plotRight,
+          `Bars must stay inside the plot without overlapping the Y-axis labels: ${JSON.stringify(bar)}`);
+      }
+    };
+    assert.equal(await barCard.locator(".chart-svg rect").count(), 2);
+    await checkBarBounds(barCard.locator(".chart-svg"));
     const chartPalette = () => page.evaluate(() => ({
       table: getComputedStyle(document.querySelector(".chart-table th")).backgroundColor,
       grid: getComputedStyle(document.querySelector(".chart-svg line")).stroke,
@@ -337,6 +355,7 @@ async function main() {
     assert.equal(await page.locator("#page-title").evaluate((heading) => getComputedStyle(heading).color), lightPalette.heading);
     const lightCharts = await chartPalette();
     for (const component of ["table", "grid", "label"]) assert.notEqual(darkCharts[component], lightCharts[component]);
+    await checkBarBounds(barCard.locator(".chart-svg"));
     const lightExplorer = await explorerPalette();
     for (const component of Object.keys(darkExplorer)) {
       assert.notEqual(darkExplorer[component], lightExplorer[component], `Sidebar ${component} should use the selected palette`);
@@ -349,7 +368,6 @@ async function main() {
     const lineCard = page.locator(".graph-panel").filter({ has: page.getByRole("heading", { name: "line duration", exact: true }) });
     assert.ok((await lineCard.locator(".graph-note").textContent()).includes("1 missing/invalid"));
     assert.equal(await lineCard.locator("svg title").first().textContent(), "All events: 10.5");
-    const barCard = page.locator(".graph-panel").filter({ has: page.getByRole("heading", { name: "bar duration", exact: true }) });
     await barCard.getByRole("button", { name: "Edit", exact: true }).click();
     await page.waitForFunction(() => !document.getElementById("save-panel").disabled);
     await page.getByLabel("Graph title").fill("Edited duration");
@@ -683,17 +701,23 @@ async function main() {
       const grid = document.createElement("div");
       grid.id = "axis-regression"; grid.className = "dashboard-grid";
       document.querySelector("#moderation-detail").append(grid);
-      for (const [type, values] of [
+      for (const [type, values, multiple = false] of [
         ["bar", [12345678.125, 123456789.625]],
         ["line", [-987654321.125, 3]],
         ["area", [-Number.MAX_VALUE, Number.MAX_VALUE]],
+        ["bar", [-7, 0, 9], true],
+        ["bar", [5]],
+        ["bar", Array.from({ length: 12 }, (_, index) => index + 1)],
       ]) {
         const panel = document.createElement("section"); panel.className = "graph-panel";
         const chart = document.createElement("div"); chart.className = "graph-content";
         panel.append(chart); grid.append(panel);
-        ChartRenderer.render(chart, { chart_type: type, group_by: "time", title: "Axis regression", color: "#086f68" }, {
-          points: values.map((value, index) => ({ label: `2026-12-27T0${index + 8}:00:00Z`, value })),
-        });
+        const points = values.map((value, index) => ({
+          label: new Date(Date.UTC(2026, 11, 27, 8, index === 1 ? 1 : index * 60)).toISOString(), value,
+        }));
+        ChartRenderer.render(chart, { chart_type: type, group_by: "time", title: "Axis regression", color: "#086f68" },
+          multiple ? { series: [{ name: "First", points },
+            { name: "Second", points: points.map((point) => ({ ...point, value: point.value / 2 })) }] } : { points });
       }
     });
     const checkAxisBounds = async () => {
@@ -714,11 +738,14 @@ async function main() {
       items.map((item) => { const box = item.getBoundingClientRect(); return { left: box.left, right: box.right }; }));
     assert.ok(panels[1].left > panels[0].right, "Regression must exercise actual left and right half-page panels");
     await checkAxisBounds();
+    await checkBarBounds(page.locator("#axis-regression .chart-svg"));
     await themeToggle.click();
     await checkAxisBounds();
+    await checkBarBounds(page.locator("#axis-regression .chart-svg"));
     await themeToggle.click();
     await page.setViewportSize({ width: 320, height: 700 });
     await checkAxisBounds();
+    await checkBarBounds(page.locator("#axis-regression .chart-svg"));
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await page.setViewportSize({ width: 1280, height: 720 });
     await page.evaluate(() => document.getElementById("axis-regression").remove());

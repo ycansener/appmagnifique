@@ -180,7 +180,8 @@ const ChartRenderer = (() => {
     if (validTimes) labels.sort((a, b) => Date.parse(a) - Date.parse(b));
     const times = labels.map((label) => Date.parse(label));
     const useTime = validTimes && times[0] !== times[times.length - 1];
-    const x = (index) => useTime ? left + width * (0.05 + 0.9 * (times[index] - times[0]) / (times[times.length - 1] - times[0]))
+    const inset = Math.max(width * 0.05, config.chart_type === "bar" ? width / (2 * labels.length) : 0);
+    const x = (index) => useTime ? left + inset + (width - 2 * inset) * (times[index] - times[0]) / (times[times.length - 1] - times[0])
       : left + width * (index + 0.5) / labels.length;
     const positions = labels.map((_, index) => x(index));
     const indices = new Map(labels.map((label, index) => [label, index]));
