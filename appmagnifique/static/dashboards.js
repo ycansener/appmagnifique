@@ -80,7 +80,6 @@ function folderPath(folderId) {
 
 function updateFolderControls() {
   $("folder-location").textContent = `New items in: ${folderPath(selectedFolderId)}`;
-  $("dashboard-root").classList.toggle("selected-folder", selectedFolderId === null);
   for (const summary of $("dashboard-tree").querySelectorAll("[data-folder-id]")) {
     summary.classList.toggle("selected-folder", summary.dataset.folderId === selectedFolderId);
   }
@@ -548,7 +547,6 @@ $("library-delete").addEventListener("click", async () => {
     }
   }
 });
-$("dashboard-root").addEventListener("click", () => { selectedFolderId = null; updateFolderControls(); });
 $("move-page").addEventListener("click", () => openLibrary("page-move", dashboardPage));
 $("add-panel").addEventListener("click", () => run(() => openPanelEditor(), $("add-panel")));
 $("rename-page").addEventListener("click", () => openLibrary("page-edit", dashboardPage));

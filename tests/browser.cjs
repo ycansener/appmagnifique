@@ -90,13 +90,16 @@ async function main() {
       }
     };
     const library = page.locator("#library-dialog");
-    const createLibraryItem = async (kind, name, checkValidation = false) => {
+    const createLibraryItem = async (kind, name, options = {}) => {
       await page.getByRole("button", { name: `New ${kind}`, exact: true }).click();
-      if (checkValidation) {
+      if (options.checkValidation) {
         await library.getByLabel("Name").fill("   ");
         await library.getByRole("button", { name: `Create ${kind}`, exact: true }).click();
         await library.locator("#library-error").waitFor({ state: "visible" });
         assert.equal(await library.getByRole("button", { name: `Create ${kind}`, exact: true }).isEnabled(), true);
+      }
+      if (options.destination !== undefined) {
+        await library.getByLabel("Destination folder", { exact: true }).selectOption(options.destination);
       }
       await library.getByLabel("Name").fill(name);
       await library.getByRole("button", { name: `Create ${kind}`, exact: true }).hover();
@@ -284,6 +287,7 @@ async function main() {
     await dashboardMenu.focus();
     await dashboardMenu.press("Enter");
     await page.getByText("No pages or folders yet.", { exact: true }).waitFor();
+    assert.equal(await page.getByRole("button", { name: "All dashboards", exact: true }).count(), 0);
     assert.equal(await dashboardMenu.getAttribute("aria-expanded"), "true");
     await expectPage("events");
     await dashboardMenu.press("Space");
@@ -299,7 +303,7 @@ async function main() {
     assert.equal(await page.locator("#type-filter").inputValue(), "browser.event");
     await page.goForward();
     await expectPage("dashboards");
-    await createLibraryItem("folder", "Initial project", true);
+    await createLibraryItem("folder", "Initial project", { checkValidation: true });
     await page.getByText("New items in: All dashboards / Initial project", { exact: true }).waitFor();
     await createLibraryItem("page", "Browser dashboard");
     await page.getByText("This page is empty. Add a graph to visualize an event metric.").waitFor();
@@ -437,8 +441,7 @@ async function main() {
     await page.waitForFunction(() => document.querySelectorAll(".graph-note").length === 6);
     await expectPage("dashboards");
     assert.equal(await page.locator('#dashboard-tree a[aria-current="page"]').getAttribute("href"), `/dashboards#dashboard=${dashboardId}`);
-    await page.getByRole("button", { name: "All dashboards", exact: true }).click();
-    await createLibraryItem("folder", "Browser project");
+    await createLibraryItem("folder", "Browser project", { destination: "" });
     await page.getByText("New items in: All dashboards / Browser project", { exact: true }).waitFor();
     await createLibraryItem("folder", "Operations");
     await page.getByText("New items in: All dashboards / Browser project / Operations", { exact: true }).waitFor();
@@ -494,13 +497,11 @@ async function main() {
     await page.waitForFunction(() => ![...document.querySelectorAll("#dashboard-tree summary")].some((item) => item.textContent === "Production"));
     assert.equal(await page.getByRole("button", { name: "Edit folder Production", exact: true }).count(), 0);
 
-    await page.getByRole("button", { name: "All dashboards", exact: true }).click();
-    await createLibraryItem("folder", "Ordering folder");
+    await createLibraryItem("folder", "Ordering folder", { destination: "" });
     await createLibraryItem("page", "Ordering page one");
     await createLibraryItem("page", "Ordering page two");
     await createLibraryItem("folder", "Ordering nested");
-    await page.getByRole("button", { name: "All dashboards", exact: true }).click();
-    await createLibraryItem("page", "Ordering root page");
+    await createLibraryItem("page", "Ordering root page", { destination: "" });
     await checkPageIcon("Ordering root page");
     const rootOrder = () => page.locator("#dashboard-tree > ul > li").evaluateAll((rows) =>
       rows.map((row) => row.querySelector(":scope > details > summary > .explorer-name, :scope > a").textContent));

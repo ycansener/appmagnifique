@@ -163,7 +163,6 @@ dialog::backdrop{background:#172b3680}
 .reordering .drop-after{box-shadow:0 3px 0 var(--action-bg)}
 #library-order-help{font-size:12px;margin:0 0 10px}
 .selected-folder{background:var(--subtle)}
-#dashboard-root{width:100%;text-align:left}
 #folder-location,#dashboard-page-path{font-size:12px;overflow-wrap:anywhere}
 @media(min-width:992px){.sidebar-mini.sidebar-collapse .sidebar-brand{justify-content:center}.sidebar-mini.sidebar-collapse .sidebar-brand .brand-link,.sidebar-mini.sidebar-collapse .dashboard-sidebar,.sidebar-mini.sidebar-collapse .dashboard-menu-toggle,.sidebar-mini.sidebar-collapse .sidebar-wrapper>.nav-header,.sidebar-mini.sidebar-collapse .sidebar-label{display:none}}
 @media(max-width:991.98px){.app-main{padding:18px}.sidebar-open-button{display:inline-flex}.dashboard-grid{grid-template-columns:1fr}}

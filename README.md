@@ -522,9 +522,10 @@ The left-hand navigation is a cascading menu. Expand **Dashboards** with its
 chevron to access the **Dashboard library** from any portal section; this branch
 opens automatically on Dashboards. Opening or creating a page takes you to
 Dashboards. The library lists pages directly instead of a page dropdown.
-Select a folder to create pages or subfolders inside
-it, or select **All dashboards** to create items at the root. Use folder names
-to organize views by project, environment, purpose, or any combination; folders
+Select a folder to preselect the destination for new pages or subfolders.
+To create items at the root, choose **All dashboards** in the creation dialog's
+**Destination folder** field. Use folder names to organize views by project,
+environment, purpose, or any combination; folders
 do not limit which projects a graph can query. Folders can be nested up to
 20 levels and expanded or collapsed in the explorer.
 
