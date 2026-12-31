@@ -518,15 +518,18 @@ stored in SQLite, not browser storage, and survive reloads and service restarts.
 Pages can be bookmarked using `/dashboards#dashboard=...`. Existing
 `/#dashboard=...` bookmarks still open the selected dashboard.
 
-The left-hand **Dashboard library** explorer lists dashboard pages directly,
-instead of a page dropdown. Select a folder to create pages or subfolders inside
+The left-hand navigation is a cascading menu. Expand **Dashboards** with its
+chevron to access the **Dashboard library** from any portal section; this branch
+opens automatically on Dashboards. Opening or creating a page takes you to
+Dashboards. The library lists pages directly instead of a page dropdown.
+Select a folder to create pages or subfolders inside
 it, or select **All dashboards** to create items at the root. Use folder names
 to organize views by project, environment, purpose, or any combination; folders
 do not limit which projects a graph can query. Folders can be nested up to
 20 levels and expanded or collapsed in the explorer.
 
 Click the **Reorder pages and folders** (up/down arrows) icon in the library
-heading to arrange items. Drag a grip above or below a sibling, or use its
+toolbar to arrange items. Drag a grip above or below a sibling, or use its
 **Move up / Move down** icon buttons (also usable with the keyboard or on touch
 screens). Pages and folders can be mixed in any order at the root and within
 each folder. Changes save automatically in SQLite and survive reloads and

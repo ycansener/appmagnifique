@@ -31,20 +31,23 @@
       <nav id="portal-nav" aria-label="Portal pages">
         <ul class="nav sidebar-menu flex-column">
           <li class="nav-item"><a class="nav-link" href="/projects" aria-label="Projects" title="Projects"><i class="nav-icon bi bi-grid" aria-hidden="true"></i><p>Projects</p></a></li>
-          <li class="nav-item"><a class="nav-link" href="/dashboards" aria-label="Dashboards" title="Dashboards"><i class="nav-icon bi bi-speedometer2" aria-hidden="true"></i><p>Dashboards</p></a></li>
+          <li id="dashboard-nav-item" class="nav-item dashboard-nav-item">
+            <a class="nav-link" href="/dashboards" aria-label="Dashboards" title="Dashboards"><i class="nav-icon bi bi-speedometer2" aria-hidden="true"></i><p>Dashboards</p></a>
+            <button id="dashboard-menu-toggle" class="dashboard-menu-toggle" type="button" data-icon="chevron-right" aria-label="Toggle dashboard menu" aria-controls="dashboard-explorer" aria-expanded="false"></button>
+            <section id="dashboard-explorer" class="dashboard-sidebar" aria-label="Dashboard explorer" hidden>
+              <div class="explorer-heading"><h2 class="visually-hidden">Dashboard library</h2><div class="actions"><button id="reorder-library" data-icon="arrow-down-up" aria-label="Reorder pages and folders" aria-pressed="false"></button><button id="new-folder" data-icon="folder-plus" aria-label="New folder"></button><button id="new-page" class="primary" data-icon="file-earmark-plus" aria-label="New page"></button></div></div>
+              <p id="library-order-help" class="muted" hidden>Drag the handles or use the arrows to reorder items in the same folder. Changes save automatically.</p>
+              <button id="dashboard-root" class="btn btn-outline-secondary btn-sm" type="button"><i class="bi bi-folder2-open" aria-hidden="true"></i> All dashboards</button>
+              <nav id="dashboard-tree" aria-label="Dashboard pages"></nav>
+              <p id="folder-location" class="muted">New items in: All dashboards</p>
+              <p class="library-help"><i class="bi bi-folder-symlink" aria-hidden="true"></i> Move a page with the folder arrow beside its name.</p>
+            </section>
+          </li>
           <li class="nav-item"><a class="nav-link" href="/events" aria-label="Events" title="Events"><i class="nav-icon bi bi-activity" aria-hidden="true"></i><p>Events</p></a></li>
           <li class="nav-item"><a class="nav-link" href="/incoming-requests" aria-label="Incoming Requests" title="Incoming Requests"><i class="nav-icon bi bi-reception-4" aria-hidden="true"></i><p>Incoming Requests</p></a></li>
           <li class="nav-item"><a class="nav-link" href="/moderation" aria-label="Moderation" title="Moderation"><i class="nav-icon bi bi-shield-check" aria-hidden="true"></i><p>Moderation</p></a></li>
         </ul>
       </nav>
-      <section id="dashboard-explorer" class="dashboard-sidebar" aria-label="Dashboard explorer" hidden>
-        <div class="explorer-heading"><h2 class="nav-header">DASHBOARD LIBRARY</h2><div class="actions"><button id="reorder-library" data-icon="arrow-down-up" aria-label="Reorder pages and folders" aria-pressed="false"></button><button id="new-folder" data-icon="folder-plus" aria-label="New folder"></button><button id="new-page" class="primary" data-icon="file-earmark-plus" aria-label="New page"></button></div></div>
-        <p id="library-order-help" class="muted" hidden>Drag the handles or use the arrows to reorder items in the same folder. Changes save automatically.</p>
-        <button id="dashboard-root" class="btn btn-outline-secondary btn-sm" type="button"><i class="bi bi-folder2-open" aria-hidden="true"></i> All dashboards</button>
-        <nav id="dashboard-tree" aria-label="Dashboard pages"></nav>
-        <p id="folder-location" class="muted">New items in: All dashboards</p>
-        <p class="library-help"><i class="bi bi-folder-symlink" aria-hidden="true"></i> Move a page with the folder arrow beside its name.</p>
-      </section>
     </div>
     <div class="sidebar-actions">
       <button id="theme-toggle" class="btn btn-outline-secondary" data-icon="circle-half" aria-label="Dark theme" aria-pressed="false"></button>

@@ -16,6 +16,17 @@ let arrangingLibrary = false;
 let libraryOrderBusy = false;
 let libraryDrag = null;
 
+function setDashboardMenuExpanded(expanded) {
+  $("dashboard-explorer").hidden = !expanded;
+  $("dashboard-menu-toggle").setAttribute("aria-expanded", String(expanded));
+}
+
+$("dashboard-menu-toggle").addEventListener("click", () => {
+  const expanded = $("dashboard-explorer").hidden;
+  setDashboardMenuExpanded(expanded);
+  if (expanded) run(loadDashboards);
+});
+
 function resetDashboards() {
   dashboardPage = null;
   editingPanel = null;
@@ -48,11 +59,12 @@ async function loadDashboards(preferred) {
   dashboardPages = dashboards;
   dashboardFolders = folders;
   const next = dashboards.find((page) => page.id === selected) || dashboards[0];
-  if (next && (next.id !== selectedDashboardId || preferred)) selectedFolderId = next.folder_id;
+  if (next && (portalPage === "dashboards" || preferred)
+    && (next.id !== selectedDashboardId || preferred)) selectedFolderId = next.folder_id;
   if (!folders.some((folder) => folder.id === selectedFolderId)) selectedFolderId = null;
   selectedDashboardId = next?.id || "";
   renderDashboardTree();
-  await loadDashboardPage();
+  if (portalPage === "dashboards") await loadDashboardPage();
 }
 
 function folderPath(folderId) {
@@ -215,10 +227,10 @@ function renderDashboardTree(focusedOrder = document.activeElement?.dataset.orde
       const icon = element("i", "", "bi bi-globe2");
       icon.setAttribute("aria-hidden", "true");
       link.prepend(icon);
-      link.href = `#dashboard=${page.id}`;
+      link.href = `/dashboards#dashboard=${page.id}`;
       link.dataset.pageId = page.id;
       link.title = `${page.name} (${page.panel_count} graphs)`;
-      if (page.id === selectedDashboardId) link.setAttribute("aria-current", "page");
+      if (portalPage === "dashboards" && page.id === selectedDashboardId) link.setAttribute("aria-current", "page");
       link.addEventListener("click", () => {
         selectedFolderId = page.folder_id;
         updateFolderControls();
@@ -490,10 +502,15 @@ $("library-form").addEventListener("submit", async (event) => {
       creating ? "POST" : "PATCH", data);
     if (!csrf) return;
     if (folder) selectedFolderId = result.id;
+    if (!folder && creating && portalPage !== "dashboards") {
+      closeLibrary();
+      location.assign(`/dashboards#dashboard=${result.id}`);
+      return;
+    }
     await loadDashboards(folder ? undefined : result.id);
     if (libraryEditor === editor) {
       closeLibrary();
-      $("dashboard-page-name").focus({ preventScroll: true });
+      $(portalPage === "dashboards" ? "dashboard-page-name" : "dashboard-menu-toggle").focus({ preventScroll: true });
       message(editor.mode === "page-move" ? `Page moved to ${folderPath(destination)}.`
         : `${folder ? "Folder" : "Page"} saved in ${folderPath(destination)}.`, "success");
     }

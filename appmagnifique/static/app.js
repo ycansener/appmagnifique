@@ -27,7 +27,7 @@ function showLogin() {
   $("app-sidebar").hidden = true;
   $("sidebar-toggle").hidden = true;
   $("sidebar-open").hidden = true;
-  $("dashboard-explorer").hidden = true;
+  setDashboardMenuExpanded(false);
   document.body.classList.add("auth-screen");
   document.body.classList.remove("sidebar-open", "sidebar-collapse");
   document.title = "Sign in \u00b7 appmagnifique";
@@ -284,7 +284,7 @@ async function showPortal() {
   $("page-description").textContent = description;
   document.title = `${title} \u00b7 appmagnifique`;
   for (const page of Object.keys(portalPages)) $(`${page}-page`).hidden = page !== portalPage;
-  for (const link of $("portal-nav").querySelectorAll("a")) {
+  for (const link of $("portal-nav").querySelectorAll(".nav-link")) {
     link.classList.toggle("active", link.pathname === `/${portalPage}`);
     if (link.pathname === `/${portalPage}`) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
@@ -298,7 +298,7 @@ async function showPortal() {
   $("app-sidebar").hidden = false;
   $("sidebar-toggle").hidden = false;
   $("sidebar-open").hidden = false;
-  $("dashboard-explorer").hidden = portalPage !== "dashboards";
+  if (portalPage === "dashboards") setDashboardMenuExpanded(true);
   document.body.classList.remove("auth-screen");
   adminlte.PushMenu.getOrCreateInstance($("app-sidebar")).init();
   await refresh(true);

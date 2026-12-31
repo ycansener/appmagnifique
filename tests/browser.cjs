@@ -84,7 +84,7 @@ async function main() {
       const title = name === "incoming-requests" ? "Incoming Requests" : name[0].toUpperCase() + name.slice(1);
       assert.equal(await page.title(), `${title} \u00b7 appmagnifique`);
       await page.getByRole("heading", { name: title, exact: true }).waitFor();
-      assert.equal(await page.locator('#portal-nav [aria-current="page"]').getAttribute("href"), `/${name}`);
+      assert.equal(await page.locator('#portal-nav .nav-link[aria-current="page"]').getAttribute("href"), `/${name}`);
       for (const other of ["projects", "dashboards", "events", "incoming-requests", "moderation"].filter((other) => other !== name)) {
         assert.equal(await page.locator(`#${other}-page`).isVisible(), false);
       }
@@ -276,8 +276,22 @@ async function main() {
       body: JSON.stringify({ event_type: "browser.event", payload: { duration: 21, requests: 2, status: "bad" },
         client_id: "other-client", client_public_key: "other-public-key", distro_id: "other-distro", timestamp: "2026-12-27T09:00:00Z" }),
     })).statusCode, 201);
+    console.log("Checking cascading dashboard navigation from another portal page.");
+    const dashboardMenu = page.getByRole("button", { name: "Toggle dashboard menu", exact: true });
+    assert.equal(await dashboardMenu.count(), 1);
+    assert.equal(await page.locator("#dashboard-nav-item > #dashboard-explorer").count(), 1);
+    assert.equal(await dashboardMenu.getAttribute("aria-expanded"), "false");
+    await dashboardMenu.focus();
+    await dashboardMenu.press("Enter");
+    await page.getByText("No pages or folders yet.", { exact: true }).waitFor();
+    assert.equal(await dashboardMenu.getAttribute("aria-expanded"), "true");
+    await expectPage("events");
+    await dashboardMenu.press("Space");
+    assert.equal(await dashboardMenu.getAttribute("aria-expanded"), "false");
+    assert.equal(await page.locator("#dashboard-explorer").isVisible(), false);
     await page.getByRole("navigation", { name: "Portal pages" }).getByRole("link", { name: "Dashboards", exact: true }).click();
     await expectPage("dashboards");
+    assert.equal(await dashboardMenu.getAttribute("aria-expanded"), "true");
     await page.goBack();
     await page.locator("#events summary").first().waitFor();
     await expectPage("events");
@@ -418,11 +432,11 @@ async function main() {
     await page.goto(savedDashboard.href);
     await page.waitForFunction(() => document.querySelectorAll(".graph-note").length === 6);
     await expectPage("dashboards");
-    assert.equal(await page.locator('#dashboard-tree a[aria-current="page"]').getAttribute("href"), `#dashboard=${dashboardId}`);
+    assert.equal(await page.locator('#dashboard-tree a[aria-current="page"]').getAttribute("href"), `/dashboards#dashboard=${dashboardId}`);
     await page.goto(`${base}/${savedDashboard.hash}`);
     await page.waitForFunction(() => document.querySelectorAll(".graph-note").length === 6);
     await expectPage("dashboards");
-    assert.equal(await page.locator('#dashboard-tree a[aria-current="page"]').getAttribute("href"), `#dashboard=${dashboardId}`);
+    assert.equal(await page.locator('#dashboard-tree a[aria-current="page"]').getAttribute("href"), `/dashboards#dashboard=${dashboardId}`);
     await page.getByRole("button", { name: "All dashboards", exact: true }).click();
     await createLibraryItem("folder", "Browser project");
     await page.getByText("New items in: All dashboards / Browser project", { exact: true }).waitFor();
@@ -546,6 +560,32 @@ async function main() {
     }));
     await library.getByRole("button", { name: "Cancel", exact: true }).click();
     await page.getByRole("button", { name: "Toggle navigation", exact: true }).click();
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.getByRole("navigation", { name: "Portal pages" }).getByRole("link", { name: "Events", exact: true }).click();
+    await expectPage("events");
+    await dashboardMenu.click();
+    await tree.getByRole("link", { name: "Browser dashboard", exact: true }).waitFor();
+    assert.equal(await tree.locator('[aria-current="page"]').count(), 0);
+    const eventsLocation = page.url();
+    await createLibraryItem("folder", "Sidebar folder");
+    assert.equal(await page.locator("#folder-location").textContent(), "New items in: All dashboards / Sidebar folder");
+    assert.equal(page.url(), eventsLocation, "Library management must not change another page's route");
+    await expectPage("events");
+    await createLibraryItem("page", "Sidebar page");
+    await expectPage("dashboards");
+    await page.getByRole("heading", { name: "Sidebar page", exact: true }).waitFor();
+    await page.getByRole("navigation", { name: "Portal pages" }).getByRole("link", { name: "Events", exact: true }).click();
+    await expectPage("events");
+    await page.setViewportSize({ width: 320, height: 700 });
+    await page.getByRole("button", { name: "Open navigation", exact: true }).click();
+    await page.waitForFunction(() => document.querySelector("#app-sidebar").getBoundingClientRect().left >= 0);
+    await dashboardMenu.click();
+    await tree.getByRole("link", { name: "Browser dashboard", exact: true }).click();
+    await expectPage("dashboards");
+    await page.waitForFunction(() => document.querySelectorAll(".graph-note").length === 6);
+    assert.equal(new URL(page.url()).hash, `#dashboard=${dashboardId}`);
+    await page.waitForFunction(() => !document.body.classList.contains("sidebar-open"));
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await page.setViewportSize({ width: 1280, height: 720 });
     const sendAdditionalEvent = async (type, payload) => {
@@ -779,7 +819,7 @@ async function main() {
     const incomingData = await (await incomingLoaded).json();
     await page.locator("#incoming-results").waitFor({ state: "visible" });
     await expectPage("incoming-requests");
-    const navigationOrder = await page.locator("#portal-nav a").evaluateAll((links) => links.map((link) => link.pathname));
+    const navigationOrder = await page.locator("#portal-nav .nav-link").evaluateAll((links) => links.map((link) => link.pathname));
     assert.equal(navigationOrder.indexOf("/incoming-requests") + 1, navigationOrder.indexOf("/moderation"));
     assert.ok(incomingData.chart.series.length >= 3);
     assert.equal(await page.locator("#incoming-chart .chart-svg polyline").count(), incomingData.chart.series.length);
@@ -866,6 +906,8 @@ async function main() {
       method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${secret}` },
       body: JSON.stringify({ payload: {} }),
     })).statusCode, 401);
+    await dashboardMenu.click();
+    await tree.getByRole("link", { name: "Sidebar page", exact: true }).waitFor();
     await page.getByRole("button", { name: "Sign out" }).click();
     await page.locator("#login").waitFor({ state: "visible" });
     assert.equal(await page.locator("#projects").textContent(), "");
@@ -873,6 +915,8 @@ async function main() {
     assert.equal(await page.locator("#moderation-client-id").textContent(), "");
     assert.equal(await page.locator("#incoming-rows").textContent(), "");
     assert.equal(await page.locator("#incoming-chart").textContent(), "");
+    assert.equal(await page.locator("#dashboard-tree").textContent(), "");
+    assert.equal(await page.locator("#dashboard-menu-toggle").getAttribute("aria-expanded"), "false");
     await page.goBack();
     await page.locator("#login").waitFor({ state: "visible" });
     assert.equal(await page.locator("#portal").isVisible(), false);
