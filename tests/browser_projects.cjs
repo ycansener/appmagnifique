@@ -27,7 +27,8 @@ async function main() {
   }
 
   async function startServer() {
-    server = spawn(python, ["-m", "appmagnifique"], {
+    server = spawn(python, ["-c",
+      "import runpy,sys; sys.path.insert(0,sys.argv.pop(1)); runpy.run_module('appmagnifique',run_name='__main__')", root], {
       cwd: root,
       env: {
         ...process.env,

@@ -15,6 +15,7 @@
   <script src="/vendor/adminlte.min.js" defer></script>
   <script src="/charts.js" defer></script>
   <script src="/app.js" defer></script>
+  <script src="/filters.js" defer></script>
   <script src="/dashboards.js" defer></script>
   <script src="/moderation.js" defer></script>
   <script src="/incoming-requests.js" defer></script>
@@ -93,7 +94,7 @@
       <section id="events-page" aria-label="Events page" hidden>
         <section class="panel card">
           <div class="heading"><div><h2>Event stream</h2><p>Newest arrivals first. Expand an event to inspect its payload.</p></div></div>
-          <form id="filter-form" class="filters"><label>Project<select id="project-filter"><option value="">All projects</option></select></label><label>Event type<input id="type-filter" maxlength="100" placeholder="All types"></label><button data-icon="funnel">Apply filters</button></form>
+          <form id="filter-form" class="filters"><div id="project-filter" class="filter-field" data-filter="Project" data-all="All projects"></div><div id="type-filter" class="filter-field" data-filter="Event type" data-all="All types"></div><button data-icon="funnel">Apply filters</button></form>
           <div id="events"></div><button id="more" data-icon="chevron-down" hidden>Load older events</button>
         </section>
       </section>
@@ -101,9 +102,9 @@
         <p>Counts represent HTTP requests, not accepted telemetry events. Portal, asset, and health requests are included. N/A means no authenticated project. Batches can return HTTP 200 while rejecting individual events; inspect the error column.</p>
         <p class="muted">History starts when this feature is deployed and retains up to 100,000 requests for 30 days. Headers, query strings, and request bodies are not recorded.</p>
         <form id="incoming-filter" class="filters">
-          <label>Project<select id="incoming-project" aria-label="Incoming requests project"><option value="">All projects</option><option value="none">N/A</option></select></label>
+          <div id="incoming-project" class="filter-field" data-filter="Incoming requests project" data-all="All projects"></div>
           <label>Time range<select id="incoming-time-range" aria-label="Incoming requests time range"><option value="3600">Last hour</option><option value="86400" selected>Last 24 hours</option><option value="604800">Last 7 days</option><option value="2592000">Last 30 days</option></select></label>
-          <label>HTTP status<input id="incoming-status" type="number" min="100" max="599" placeholder="All statuses"></label>
+          <div id="incoming-status" class="filter-field" data-filter="HTTP status" data-all="All statuses"></div>
           <label>Requests per page<select id="incoming-limit" aria-label="Requests per page"><option>25</option><option selected>50</option><option>100</option></select></label>
           <button data-icon="funnel" aria-label="Apply incoming request filters"></button>
         </form>
@@ -124,7 +125,7 @@
       </section>
       <section id="moderation-page" aria-label="Moderation page" hidden>
         <p>Counts represent accepted telemetry events, including individual events in batches. Use the project filter to scope the activity shown. Rejected requests are not counted. Client IDs are caller-supplied identifiers, not verified app identities.</p>
-        <form id="moderation-filter" class="filters"><label>Project<select id="moderation-project" aria-label="Moderation project"><option value="">All projects</option></select></label><label id="moderation-search-field">Search client IDs<input id="moderation-search" maxlength="256" type="search" placeholder="Find a client ID"></label><button data-icon="funnel" aria-label="Apply moderation filters"></button></form>
+        <form id="moderation-filter" class="filters"><div id="moderation-project" class="filter-field" data-filter="Moderation project" data-all="All projects"></div><label id="moderation-search-field">Search client IDs<input id="moderation-search" maxlength="256" type="search" placeholder="Find a client ID"></label><button data-icon="funnel" aria-label="Apply moderation filters"></button></form>
         <p id="moderation-loading" role="status" hidden>Loading clients...</p>
         <section id="moderation-list" class="panel card" hidden>
           <div class="heading"><div><h2>Clients</h2><p>Select a client ID to inspect its event distribution. Bans apply across all projects and preserve existing telemetry.</p></div></div>

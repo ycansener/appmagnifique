@@ -52,6 +52,17 @@ browser back/forward navigation; signing in keeps you on the requested page.
 Event filters are included in the Events URL so they survive reloads and can
 be bookmarked.
 
+Value filters use checkbox dropdowns: **Project** and **Event type** on Events,
+**Project** and **HTTP status** on Incoming Requests, and **Project** on
+Moderation (including client details). Open a dropdown, check any number of
+values, then choose **Apply filters**. **Select all** checks every listed value;
+**Clear** removes that condition and includes all values. Choices within one
+condition are combined with OR; different conditions are combined with AND.
+Selections survive reloads, pagination, and detail/back links. Use Tab and Space
+to operate checkboxes, and Escape to close the dropdown and return focus to its
+button. Time ranges, page sizes, and graph settings remain single-choice;
+client-ID search remains free text.
+
 The portal uses **AdminLTE 4.10.6**, Bootstrap 5, and Bootstrap Icons, with a
 collapsible navigation sidebar, dashboard folder explorer, summary widgets,
 cards, and styled forms. Assets and MIT license notices are included locally
@@ -94,6 +105,8 @@ are not recorded. History-write failures do not change ingestion responses.
 The signed-in, read-only API is `GET /api/incoming-requests`, with optional
 `project_id` (or `none`), `status`, `range` in seconds, `limit` (1-100), `offset`,
 and the returned `until`/`snapshot` pagination anchors.
+Repeat `project_id` or `status` to select multiple values, for example
+`?project_id=none&project_id=PROJECT_ID&status=201&status=403`.
 
 All plotted charts share a hover panel showing every series at the hovered
 time/category, sorted by descending value, including zero values. Pie charts show
@@ -109,9 +122,9 @@ its event-type counts, percentage distribution, and a chart of its top 10 types.
 This page is built in; it does not create or modify saved dashboards.
 
 Use the **Project** filter (or click a project in the **Projects** column) to
-scope totals, last activity, pagination, and client event distributions to one
-project. A client remains a single row; **All projects** lists every project
-with retained events for that client. The selected project is kept in the URL,
+scope totals, last activity, pagination, and client event distributions to the
+selected projects. A client remains a single row; **All projects** lists every project
+with retained events for that client. The selected projects are kept in the URL,
 including on client detail pages, reloads, and the back-to-clients link.
 Bans remain global regardless of the filter. Banned IDs without retained events
 appear only in **All projects**.
@@ -140,6 +153,7 @@ The signed-in admin API exposes `GET /api/moderation/clients` (optional `search`
 (also accepts `project_id`), and
 CSRF-protected `PATCH /api/moderation/client` with
 `{"client_id":"device-123","banned":true}` (or `false` to unban).
+Both GET endpoints accept repeated `project_id` parameters.
 
 Client IDs remain caller-supplied metadata: this blocks the identifier, not a
 verified person, device, or official app installation. It is not a replacement
@@ -500,6 +514,11 @@ discovered as metrics for that project and event type.
 The dashboard groups counts by project and shows total events, events received
 today (UTC), active projects, and the most recent arrivals. Filter the stream
 by project and exact event type; load older events with cursor pagination.
+`GET /api/telemetry` accepts repeated `project_id` and `type` parameters for
+multi-value conditions; existing single-value URLs remain supported.
+The signed-in `GET /api/filter-options` endpoint supplies configured/historical
+event types, observed HTTP statuses, and retained request-history projects
+(including deleted projects) for the value dropdowns.
 Expand any event to see its payload, client ID, and client public key.
 Refresh explicitly to fetch new arrivals.
 Manage project onboarding and credentials in the environment, not the portal.

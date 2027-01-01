@@ -89,6 +89,22 @@ async function main() {
         assert.equal(await page.locator(`#${other}-page`).isVisible(), false);
       }
     };
+    const openFilter = async (id) => {
+      const field = page.locator(`#${id}`);
+      const toggle = field.locator(".filter-toggle");
+      if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
+      await field.locator(".filter-dropdown").waitFor({ state: "visible" });
+      return field;
+    };
+    const chooseFilter = async (id, labels) => {
+      const field = await openFilter(id);
+      await field.getByRole("button", { name: "Clear", exact: true }).click();
+      for (const label of labels) await field.getByRole("checkbox", { name: label, exact: true }).check();
+      await page.keyboard.press("Escape");
+      assert.equal(await field.locator(".filter-toggle").getAttribute("aria-expanded"), "false");
+    };
+    const selectedFilter = (id) => page.locator(`#${id} input:checked`).evaluateAll((inputs) =>
+      inputs.map((input) => input.nextElementSibling.textContent));
     const library = page.locator("#library-dialog");
     const createLibraryItem = async (kind, name, options = {}) => {
       await page.getByRole("button", { name: `New ${kind}`, exact: true }).click();
@@ -265,11 +281,22 @@ async function main() {
     assert.equal(await page.locator("#events pre").first().textContent(), "browser-public-key");
     await page.getByText("Client: browser-client", { exact: true }).waitFor();
     await page.getByText("Distro: browser-distro", { exact: true }).waitFor();
-    await page.locator("#project-filter").selectOption({ label: "Browser project" });
-    await page.locator("#type-filter").fill("missing");
+    await chooseFilter("project-filter", ["Browser project"]);
+    await chooseFilter("type-filter", ["browser.zero"]);
     await page.getByRole("button", { name: "Apply filters" }).click();
     await page.getByText("No telemetry matches these filters.").waitFor();
-    await page.locator("#type-filter").fill("browser.event");
+    const eventTypes = await openFilter("type-filter");
+    await eventTypes.getByRole("button", { name: "Select all", exact: true }).click();
+    assert.deepEqual(await selectedFilter("type-filter"), ["browser.event", "browser.other", "browser.zero"]);
+    assert.equal(await eventTypes.locator(".filter-dropdown").isVisible(), true);
+    await eventTypes.getByRole("checkbox", { name: "browser.zero", exact: true }).uncheck();
+    assert.deepEqual(await selectedFilter("type-filter"), ["browser.event", "browser.other"]);
+    await eventTypes.getByRole("button", { name: "Clear", exact: true }).click();
+    assert.deepEqual(await selectedFilter("type-filter"), []);
+    assert.equal(await eventTypes.locator(".filter-toggle").textContent(), "All types");
+    await page.keyboard.press("Escape");
+    assert.equal(await eventTypes.locator(".filter-toggle").evaluate((node) => node === document.activeElement), true);
+    await chooseFilter("type-filter", ["browser.event"]);
     await page.getByRole("button", { name: "Apply filters" }).click();
     await page.locator("#events summary").waitFor();
     assert.equal(new URL(page.url()).searchParams.get("type"), "browser.event");
@@ -299,8 +326,8 @@ async function main() {
     await page.goBack();
     await page.locator("#events summary").first().waitFor();
     await expectPage("events");
-    assert.equal(await page.locator("#project-filter option:checked").textContent(), "Browser project");
-    assert.equal(await page.locator("#type-filter").inputValue(), "browser.event");
+    assert.deepEqual(await selectedFilter("project-filter"), ["Browser project"]);
+    assert.deepEqual(await selectedFilter("type-filter"), ["browser.event"]);
     await page.goForward();
     await expectPage("dashboards");
     await createLibraryItem("folder", "Initial project", { checkValidation: true });
@@ -727,24 +754,37 @@ async function main() {
     })).statusCode, 201);
     await page.getByRole("button", { name: "Refresh", exact: true }).click();
     await page.locator("#moderation-client-summary").filter({ hasText: /^5 accepted events across all projects/ }).waitFor();
-    await page.getByLabel("Moderation project", { exact: true }).selectOption(otherProject.id);
+    await chooseFilter("moderation-project", ["Other project"]);
+    await page.getByRole("button", { name: "Apply moderation filters", exact: true }).click();
     await page.locator("#moderation-client-summary").filter({ hasText: /^1 accepted events in Other project/ }).waitFor();
     assert.equal(new URL(page.url()).searchParams.get("project_id"), otherProject.id);
     assert.deepEqual(await page.locator("#moderation-distribution tr").evaluateAll((rows) =>
       rows.map((row) => [...row.cells].map((cell) => cell.textContent))), [["other.project", "1", "100.0%"]]);
     await page.reload();
     await page.locator("#moderation-detail").waitFor({ state: "visible" });
-    assert.equal(await page.getByLabel("Moderation project", { exact: true }).inputValue(), otherProject.id);
+    assert.deepEqual(await selectedFilter("moderation-project"), ["Other project"]);
+    await chooseFilter("moderation-project", ["Browser project", "Other project"]);
+    await page.getByRole("button", { name: "Apply moderation filters", exact: true }).click();
+    await page.locator("#moderation-client-summary").filter({ hasText: /^5 accepted events in/ }).waitFor();
+    assert.equal(new URL(page.url()).searchParams.getAll("project_id").length, 2);
+    await page.reload();
+    await page.locator("#moderation-detail").waitFor({ state: "visible" });
+    assert.deepEqual((await selectedFilter("moderation-project")).sort(), ["Browser project", "Other project"]);
     await page.getByRole("link", { name: "Back to clients", exact: true }).click();
+    await clientRow.locator("td").nth(2).filter({ hasText: /^5$/ }).waitFor();
+    assert.equal(new URL(page.url()).searchParams.getAll("project_id").length, 2);
+    await chooseFilter("moderation-project", ["Other project"]);
+    await page.getByRole("button", { name: "Apply moderation filters", exact: true }).click();
     await clientRow.locator("td").nth(2).filter({ hasText: /^1$/ }).waitFor();
     assert.equal(await clients.locator("tr").count(), 1);
     assert.equal(await clientRow.locator("td").nth(1).textContent(), "Other project");
-    await page.getByLabel("Moderation project", { exact: true }).selectOption("");
+    await chooseFilter("moderation-project", []);
+    await page.getByRole("button", { name: "Apply moderation filters", exact: true }).click();
     await clientRow.locator("td").nth(2).filter({ hasText: /^5$/ }).waitFor();
     assert.equal(await clientRow.locator("td").nth(1).getByRole("link").count(), 2);
     await clientRow.locator("td").nth(1).getByRole("link", { name: "Browser project", exact: true }).click();
     await clientRow.locator("td").nth(2).filter({ hasText: /^4$/ }).waitFor();
-    assert.equal(await page.getByLabel("Moderation project", { exact: true }).locator("option:checked").textContent(), "Browser project");
+    assert.deepEqual(await selectedFilter("moderation-project"), ["Browser project"]);
     await clientRow.getByRole("link", { name: "browser-client", exact: true }).click();
     await page.locator("#moderation-client-summary").filter({ hasText: /^4 accepted events in Browser project/ }).waitFor();
     assert.equal(await page.locator("#moderation-distribution tr").count(), 3);
@@ -810,6 +850,48 @@ async function main() {
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await page.setViewportSize({ width: 1280, height: 720 });
     await page.evaluate(() => document.getElementById("axis-regression").remove());
+    console.log("Checking multi-value filters, keyboard controls, and responsive dropdowns.");
+    await page.goto(`${base}/events`);
+    await page.locator("#events summary").first().waitFor();
+    await chooseFilter("project-filter", ["Browser project", "Other project"]);
+    await chooseFilter("type-filter", ["browser.event", "other.project"]);
+    await page.getByRole("button", { name: "Apply filters", exact: true }).click();
+    await page.waitForFunction(() => document.querySelectorAll("#events summary").length === 3);
+    assert.deepEqual((await page.locator("#events summary strong").allTextContents()).sort(),
+      ["browser.event", "browser.event", "other.project"]);
+    assert.equal(new URL(page.url()).searchParams.getAll("project_id").length, 2);
+    assert.equal(new URL(page.url()).searchParams.getAll("type").length, 2);
+    await page.reload();
+    await page.locator("#events summary").first().waitFor();
+    assert.deepEqual(await selectedFilter("type-filter"), ["browser.event", "other.project"]);
+    await openFilter("type-filter");
+    await themeToggle.click();
+    await openFilter("type-filter");
+    await themeToggle.click();
+    await page.setViewportSize({ width: 320, height: 700 });
+    await openFilter("type-filter");
+    assert.ok(await page.locator("#type-filter .filter-dropdown").evaluate((node) => {
+      const box = node.getBoundingClientRect();
+      return box.left >= 0 && box.right <= innerWidth;
+    }));
+    const projectToggle = page.locator("#project-filter .filter-toggle");
+    await projectToggle.focus();
+    await projectToggle.press("Enter");
+    assert.equal(await page.locator("#type-filter .filter-dropdown").isVisible(), false);
+    await page.keyboard.press("Tab");
+    assert.equal(await page.locator("#project-filter").getByRole("button", { name: "Select all", exact: true })
+      .evaluate((node) => node === document.activeElement), true);
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Escape");
+    await projectToggle.click();
+    await page.getByRole("heading", { name: "Event stream", exact: true }).click();
+    assert.equal(await projectToggle.getAttribute("aria-expanded"), "false");
+    await chooseFilter("project-filter", []);
+    await chooseFilter("type-filter", []);
+    await page.getByRole("button", { name: "Apply filters", exact: true }).click();
+    await page.waitForFunction(() => document.querySelectorAll("#events summary").length === 7);
+    assert.equal(new URL(page.url()).search, "");
+    await page.setViewportSize({ width: 1280, height: 720 });
     console.log("Checking incoming request history and shared chart hover.");
     for (let index = 0; index < 27; index++) {
       assert.equal((await request(`${base}/incoming-fixture/${index}?token=private-browser-query`)).statusCode, 404);
@@ -845,8 +927,8 @@ async function main() {
     await page.setViewportSize({ width: 320, height: 700 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await page.setViewportSize({ width: 1280, height: 720 });
-    await page.getByLabel("Incoming requests project", { exact: true }).selectOption("none");
-    await page.getByLabel("HTTP status", { exact: true }).fill("404");
+    await chooseFilter("incoming-project", ["N/A"]);
+    await chooseFilter("incoming-status", ["404"]);
     await page.getByLabel("Requests per page", { exact: true }).selectOption("25");
     const incomingFiltered = page.waitForResponse((response) =>
       new URL(response.url()).pathname === "/api/incoming-requests" && response.status() === 200);
@@ -874,17 +956,36 @@ async function main() {
     await page.locator("#incoming-results").waitFor({ state: "visible" });
     await expectPage("incoming-requests");
     assert.equal(new URL(page.url()).searchParams.get("offset"), "25");
-    assert.equal(await page.getByLabel("Incoming requests project", { exact: true }).inputValue(), "none");
+    assert.deepEqual(await selectedFilter("incoming-project"), ["N/A"]);
     await page.getByRole("button", { name: "Previous requests", exact: true }).click();
     await page.locator("#incoming-range").filter({ hasText: /^1-25 of/ }).waitFor();
     const incomingProjectId = await page.evaluate(() => projectList.find((project) => project.name === "Browser project").id);
-    await page.getByLabel("Incoming requests project", { exact: true }).selectOption(incomingProjectId);
-    await page.getByLabel("HTTP status", { exact: true }).fill("201");
+    await chooseFilter("incoming-project", ["Browser project"]);
+    await chooseFilter("incoming-status", ["201"]);
     await page.getByRole("button", { name: "Apply incoming request filters", exact: true }).click();
     await page.locator("#incoming-results").waitFor({ state: "visible" });
     assert.ok(await page.locator("#incoming-rows tr").count());
     assert.ok(await page.locator("#incoming-rows tr").evaluateAll((rows) =>
       rows.every((row) => row.cells[3].textContent === "201" && row.cells[4].textContent === "Browser project")));
+    await chooseFilter("incoming-project", ["N/A", "Browser project"]);
+    await chooseFilter("incoming-status", ["201", "404"]);
+    const multiIncoming = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === "/api/incoming-requests" && response.status() === 200);
+    await page.getByRole("button", { name: "Apply incoming request filters", exact: true }).click();
+    const multiResult = await (await multiIncoming).json();
+    await page.locator("#incoming-results").waitFor({ state: "visible" });
+    assert.equal(new URL(page.url()).searchParams.getAll("project_id").length, 2);
+    assert.deepEqual(new URL(page.url()).searchParams.getAll("status"), ["201", "404"]);
+    assert.deepEqual([...new Set(multiResult.chart.series.map((series) => series.project_id))].sort(),
+      [incomingProjectId, null].sort());
+    assert.equal(multiResult.chart.series.reduce((sum, series) =>
+      sum + series.values.reduce((total, value) => total + value, 0), 0), multiResult.total);
+    await page.getByRole("button", { name: "Next requests", exact: true }).click();
+    await page.locator("#incoming-range").filter({ hasText: /^26-/ }).waitFor();
+    await page.reload();
+    await page.locator("#incoming-results").waitFor({ state: "visible" });
+    assert.deepEqual(await selectedFilter("incoming-project"), ["N/A", "Browser project"]);
+    assert.deepEqual(await selectedFilter("incoming-status"), ["201", "404"]);
     for (const type of ["bar", "area", "pie"]) {
       await page.evaluate((type) => {
         const container = document.createElement("div"); container.id = "hover-regression";
@@ -928,7 +1029,7 @@ async function main() {
     await page.getByRole("button", { name: "Sign in", exact: true }).click();
     await page.locator("#events summary").first().waitFor();
     await expectPage("events");
-    assert.equal(await page.locator("#type-filter").inputValue(), "browser.event");
+    assert.deepEqual(await selectedFilter("type-filter"), ["browser.event"]);
     await page.getByRole("button", { name: "Sign out", exact: true }).click();
     await page.locator("#login").waitFor({ state: "visible" });
     assert.equal(await page.locator("html").getAttribute("data-bs-theme"), "dark");

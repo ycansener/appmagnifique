@@ -13,7 +13,7 @@ function resetModeration() {
     $(id).textContent = "";
   }
   $("moderation-search").value = "";
-  $("moderation-project").replaceChildren(new Option("All projects", ""));
+  setFilterOptions("moderation-project", [], []);
   for (const id of ["moderation-list", "moderation-detail", "moderation-loading"]) $(id).hidden = true;
 }
 
@@ -41,9 +41,8 @@ async function loadModeration() {
   const request = ++moderationRequest;
   const query = new URLSearchParams(location.search);
   const clientId = query.get("client_id");
-  $("moderation-project").replaceChildren(new Option("All projects", ""));
-  for (const project of projectList) $("moderation-project").add(new Option(project.name, project.id));
-  $("moderation-project").value = query.get("project_id") || "";
+  setFilterOptions("moderation-project", projectList.map((project) => ({ value: project.id, label: project.name })),
+    query.getAll("project_id"));
   $("moderation-search").value = query.get("search") || "";
   $("moderation-search-field").hidden = clientId !== null;
   $("moderation-list").hidden = true;
@@ -105,8 +104,9 @@ function renderModerationClient(client, query) {
   back.delete("client_id");
   $("moderation-back").href = `/moderation${back.size ? `?${back}` : ""}`;
   $("moderation-client-id").textContent = client.client_id;
-  const scope = client.project_id
-    ? `in ${projectList.find((project) => project.id === client.project_id)?.name || "the selected project"}`
+  const selected = query.getAll("project_id");
+  const scope = selected.length
+    ? `in ${selected.map((id) => projectList.find((project) => project.id === id)?.name || "the selected project").join(", ")}`
     : "across all projects";
   $("moderation-client-summary").textContent = `${client.event_count.toLocaleString()} accepted events ${scope}. First received: ${moderationTime(client.first_received_at)}. Last received: ${moderationTime(client.last_received_at)}.`;
   $("moderation-client-actions").replaceChildren(moderationBanButton(client));
@@ -130,7 +130,7 @@ function filterModeration(offset = 0) {
   const query = new URLSearchParams();
   const clientId = new URLSearchParams(location.search).get("client_id");
   if (clientId !== null) query.set("client_id", clientId);
-  if ($("moderation-project").value) query.set("project_id", $("moderation-project").value);
+  writeFilterQuery(query, "project_id", "moderation-project");
   const search = $("moderation-search").value;
   if (search) query.set("search", search);
   if (offset) query.set("offset", offset);
@@ -143,7 +143,6 @@ $("moderation-filter").addEventListener("submit", (event) => {
   event.preventDefault();
   run(() => filterModeration(), event.submitter);
 });
-$("moderation-project").addEventListener("change", () => run(() => filterModeration()));
 $("moderation-previous").addEventListener("click", () =>
   run(() => filterModeration(Math.max(0, moderationOffset - moderationLimit))));
 $("moderation-next").addEventListener("click", () =>

@@ -34,6 +34,8 @@ function showLogin() {
   clearSecret();
   $("projects").replaceChildren();
   $("events").replaceChildren();
+  closeFilters();
+  for (const id of filterControls.keys()) setFilterOptions(id, [], []);
   resetDashboards();
   resetModeration();
   resetIncomingRequests();
@@ -63,7 +65,7 @@ function element(tag, text, className) {
 }
 
 function styleControl(node) {
-  if (node.matches("input, textarea")) node.classList.add("form-control");
+  if (node.matches('input:not([type="checkbox"]), textarea')) node.classList.add("form-control");
   if (node.matches("select")) node.classList.add("form-select");
   if (node.matches("button") && !node.classList.contains("btn")) {
     node.classList.add("btn", node.classList.contains("primary") ? "btn-primary"
@@ -155,12 +157,9 @@ async function loadProjects() {
   $("total").textContent = projects.reduce((sum, p) => sum + p.event_count, 0).toLocaleString();
   $("today").textContent = projects.reduce((sum, p) => sum + p.events_today, 0).toLocaleString();
   $("active").textContent = projects.filter((p) => p.enabled).length;
-  const selected = $("project-filter").value;
-  $("project-filter").replaceChildren(new Option("All projects", ""));
   hideHints();
   $("projects").replaceChildren();
   for (const project of projects) {
-    $("project-filter").add(new Option(project.name, project.id));
     const row = element("article", "", "project card");
     const info = element("div", "");
     const title = element("strong", project.name);
@@ -224,7 +223,7 @@ async function loadProjects() {
   if (!projects.length) $("projects").append(element("p", managed
     ? "No projects configured. Add name/secret pairs to APPMAGNIFIQUE_PROJECTS and restart."
     : "No projects yet. Create one above to start ingesting.", "empty"));
-  $("project-filter").value = projects.some((p) => p.id === selected) ? selected : "";
+  setFilterOptions("project-filter", projects.map((project) => ({ value: project.id, label: project.name })));
 }
 
 async function loadEvents(older = false) {
@@ -255,14 +254,15 @@ async function loadEvents(older = false) {
 async function refresh(restoreFilters = false) {
   await loadProjects();
   if (portalPage === "events") {
-    if (restoreFilters) {
-      const filters = new URLSearchParams(location.search);
-      $("project-filter").value = filters.get("project_id") || "";
-      $("type-filter").value = filters.get("type") || "";
-    }
+    const filterOptions = await api("/api/filter-options");
+    const queryFilters = restoreFilters ? new URLSearchParams(location.search) : null;
+    setFilterOptions("project-filter", projectList.map((project) => ({ value: project.id, label: project.name })),
+      queryFilters ? queryFilters.getAll("project_id") : filterValues("project-filter"));
+    setFilterOptions("type-filter", filterOptions.event_types.map((type) => ({ value: type, label: type })),
+      queryFilters ? queryFilters.getAll("type") : filterValues("type-filter"));
     activeFilters = new URLSearchParams();
-    if ($("project-filter").value) activeFilters.set("project_id", $("project-filter").value);
-    if ($("type-filter").value.trim()) activeFilters.set("type", $("type-filter").value.trim());
+    writeFilterQuery(activeFilters, "project_id", "project-filter");
+    writeFilterQuery(activeFilters, "type", "type-filter");
     const query = activeFilters.toString();
     history.replaceState(null, "", `/events${query ? `?${query}` : ""}`);
     await loadEvents();

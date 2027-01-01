@@ -70,17 +70,27 @@ def query(db, parameters):
     start = until - time_range
     clauses = ["r.received_at >= ?", "r.received_at < ?", "r.id <= ?"]
     values = [start, until, snapshot]
-    project_id = parameters.get("project_id", [""])[0]
-    if project_id == "none":
-        clauses.append("r.project_id IS NULL")
-    elif project_id:
+    projects = list(dict.fromkeys(value for value in parameters.get("project_id", []) if value))
+    project_ids = [value for value in projects if value != "none"]
+    for project_id in project_ids:
         if len(project_id) != 32 or any(char not in "0123456789abcdef" for char in project_id):
             raise ValueError("project_id must be a project ID or 'none' for N/A.")
-        clauses.append("r.project_id = ?")
-        values.append(project_id)
-    if parameters.get("status", [""])[0]:
-        clauses.append("r.status = ?")
-        values.append(integer("status", 200, 100, 599))
+    if projects:
+        scope = [f"r.project_id IN ({','.join('?' for _ in project_ids)})"] if project_ids else []
+        if "none" in projects:
+            scope.append("r.project_id IS NULL")
+        clauses.append("(" + " OR ".join(scope) + ")")
+        values.extend(project_ids)
+    statuses = list(dict.fromkeys(value for value in parameters.get("status", []) if value))
+    if statuses:
+        try:
+            statuses = [int(value) for value in statuses]
+            if any(not 100 <= value <= 599 for value in statuses):
+                raise ValueError()
+        except ValueError:
+            raise ValueError("status must be an integer from 100 to 599.") from None
+        clauses.append(f"r.status IN ({','.join('?' for _ in statuses)})")
+        values.extend(statuses)
     where = " AND ".join(clauses)
     source = f"""FROM incoming_requests r LEFT JOIN projects p ON p.id = r.project_id
                  WHERE {where}"""

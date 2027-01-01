@@ -8,8 +8,8 @@ function resetIncomingRequests() {
   incomingOffset = 0;
   for (const id of ["incoming-rows", "incoming-chart"]) $(id).replaceChildren();
   for (const id of ["incoming-range", "incoming-chart-summary"]) $(id).textContent = "";
-  $("incoming-project").replaceChildren(new Option("All projects", ""), new Option("N/A", "none"));
-  $("incoming-status").value = "";
+  setFilterOptions("incoming-project", [], []);
+  setFilterOptions("incoming-status", [], []);
   $("incoming-time-range").value = "86400";
   $("incoming-limit").value = "50";
   $("incoming-results").hidden = true;
@@ -20,15 +20,18 @@ async function loadIncomingRequests(reset = false) {
   const request = ++incomingRequest;
   const query = new URLSearchParams(location.search);
   if (reset) for (const key of ["until", "snapshot", "offset"]) query.delete(key);
-  $("incoming-project").replaceChildren(new Option("All projects", ""), new Option("N/A", "none"));
-  for (const project of projectList) $("incoming-project").add(new Option(project.name, project.id));
-  $("incoming-project").value = query.get("project_id") || "";
-  $("incoming-status").value = query.get("status") || "";
   $("incoming-time-range").value = query.get("range") || "86400";
   $("incoming-limit").value = query.get("limit") || "50";
   $("incoming-results").hidden = true;
   $("incoming-loading").hidden = false;
   try {
+    const choices = await api("/api/filter-options");
+    if (request !== incomingRequest || !csrf || portalPage !== "incoming-requests") return;
+    const projects = new Map([...choices.incoming_projects, ...projectList].map((project) => [project.id, project.name]));
+    setFilterOptions("incoming-project", [{ value: "none", label: "N/A" },
+      ...[...projects].map(([value, label]) => ({ value, label }))], query.getAll("project_id"));
+    setFilterOptions("incoming-status", choices.statuses.map((status) => ({ value: status, label: String(status) })),
+      query.getAll("status"));
     const result = await api(`/api/incoming-requests?${query}`);
     if (request !== incomingRequest || !csrf || portalPage !== "incoming-requests") return;
     incomingOffset = result.offset;
@@ -63,8 +66,9 @@ async function loadIncomingRequests(reset = false) {
 
 function filterIncomingRequests(offset = 0, paging = false) {
   const query = paging ? new URLSearchParams(location.search) : new URLSearchParams();
+  writeFilterQuery(query, "project_id", "incoming-project");
+  writeFilterQuery(query, "status", "incoming-status");
   for (const [key, value] of [
-    ["project_id", $("incoming-project").value], ["status", $("incoming-status").value],
     ["range", $("incoming-time-range").value], ["limit", $("incoming-limit").value],
   ]) {
     if (value) query.set(key, value);

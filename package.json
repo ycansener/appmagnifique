@@ -5,7 +5,7 @@
     "vendor": "node tools/vendor-assets.cjs",
     "test:browser": "node tests/browser.cjs && node tests/browser_projects.cjs",
     "test:browser:projects": "node tests/browser_projects.cjs",
-    "check:js": "node --check appmagnifique/static/app.js && node --check appmagnifique/static/dashboards.js && node --check appmagnifique/static/moderation.js && node --check appmagnifique/static/incoming-requests.js && node --check appmagnifique/static/charts.js && node --check appmagnifique/static/theme.js && node --check tests/browser.cjs && node --check tests/browser_projects.cjs && node --check tools/vendor-assets.cjs"
+    "check:js": "node --check appmagnifique/static/app.js && node --check appmagnifique/static/filters.js && node --check appmagnifique/static/dashboards.js && node --check appmagnifique/static/moderation.js && node --check appmagnifique/static/incoming-requests.js && node --check appmagnifique/static/charts.js && node --check appmagnifique/static/theme.js && node --check tests/browser.cjs && node --check tests/browser_projects.cjs && node --check tools/vendor-assets.cjs"
   },
   "devDependencies": {
     "admin-lte": "4.10.6",

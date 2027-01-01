@@ -173,6 +173,22 @@ class ServerTests(unittest.TestCase):
             {"project_id": "none", "status": 401, "until": until, "range": 3600}))[1]
         self.assertEqual(unknown["total"], 2)
         self.assertTrue(all(entry["project_name"] == "N/A" for entry in unknown["requests"]))
+        multi = {**query, "project_id": [first["id"], second["id"], "none", first["id"]],
+                 "status": [201, 401], "limit": 2}
+        result = self.request("GET", "/api/incoming-requests?" + urlencode(multi, doseq=True))[1]
+        self.assertEqual(result["total"], 6)
+        self.assertEqual(sum(sum(series["values"]) for series in result["chart"]["series"]), 6)
+        self.assertEqual({series["project_id"] for series in result["chart"]["series"]},
+                         {first["id"], second["id"], None})
+        self.assertEqual({series["status"] for series in result["chart"]["series"]}, {201, 401})
+        pages = result["requests"]
+        for offset in (2, 4):
+            page = self.request("GET", "/api/incoming-requests?" + urlencode(
+                {**multi, "snapshot": result["snapshot"], "offset": offset}, doseq=True))[1]
+            self.assertEqual(page["total"], 6)
+            pages += page["requests"]
+        self.assertEqual(len({entry["id"] for entry in pages}), 6)
+        self.assertNotIn("/late-request", [entry["path"] for entry in pages])
 
     def test_incoming_requests_retention_restart_and_deleted_project_history(self):
         self.login()
@@ -199,7 +215,8 @@ class ServerTests(unittest.TestCase):
         self.login()
         for query in ("range=12345", "range=0", "limit=0", "limit=101", "offset=-1", "offset=bad",
                       "project_id=bad", "status=99", "status=600", "status=no", "until=nan", "until=inf",
-                      "until=1e100", "until=0", "snapshot=-1", "snapshot=99999999999999999999"):
+                      "until=1e100", "until=0", "snapshot=-1", "snapshot=99999999999999999999",
+                      "project_id=none&project_id=bad", "status=200&status=600", "status=200&status=no"):
             with self.subTest(query=query):
                 self.assertEqual(self.request("GET", "/api/incoming-requests?" + query)[0], 400)
         for path in ("/incoming-requests", "/incoming-requests.js"):
@@ -635,6 +652,40 @@ class ServerTests(unittest.TestCase):
         for query in ("limit=0", "limit=101", "before=-1", "limit=abc"):
             self.assertEqual(self.request("GET", "/api/telemetry?" + query)[0], 400)
         self.assertEqual(self.request("GET", "/api/telemetry?type=%27%20OR%201=1--")[1]["events"], [])
+        self.assertEqual(self.ingest(second, {"type": "other", "payload": {}})[0], 201)
+        self.assertEqual(self.ingest(self.project("Excluded"), {"type": "a", "payload": {}})[0], 201)
+        filters = urlencode({"project_id": [first["id"], second["id"], first["id"]],
+                             "type": ["a", "b"], "limit": 2}, doseq=True)
+        rows = []
+        cursor = ""
+        while True:
+            result = self.request("GET", "/api/telemetry?" + filters + cursor)[1]
+            rows.extend(result["events"])
+            if result["next_before"] is None:
+                break
+            cursor = "&before=" + str(result["next_before"])
+        self.assertEqual(len(rows), 4)
+        self.assertEqual(len({row["id"] for row in rows}), 4)
+        self.assertEqual({row["project_id"] for row in rows}, {first["id"], second["id"]})
+        self.assertEqual({row["type"] for row in rows}, {"a", "b"})
+
+    def test_filter_options_include_configured_historical_and_deleted_values(self):
+        self.assertEqual(self.request("GET", "/api/filter-options")[0], 401)
+        self.login()
+        project = self.project()
+        self.ingest(project, {"type": "other", "payload": {}})
+        self.request("PATCH", f"/api/projects/{project['id']}", {"allowed_event_types": ["new.type"]})
+        incoming.record(self.store, time.time() - 10, "POST", "/v1/telemetry", 418,
+                        (project["id"], project["name"]), "")
+        status, result, _ = self.request("GET", "/api/filter-options")
+        self.assertEqual(status, 200)
+        self.assertEqual(result["event_types"], ["new.type", "other"])
+        self.assertIn(418, result["statuses"])
+        self.assertIn({"id": project["id"], "name": project["name"]}, result["incoming_projects"])
+        self.request("DELETE", f"/api/projects/{project['id']}")
+        result = self.request("GET", "/api/filter-options")[1]
+        self.assertIn({"id": project["id"], "name": project["name"]}, result["incoming_projects"])
+        self.assertEqual(self.request("GET", "/filters.js")[0], 200)
 
     def test_malformed_oversized_and_non_json_requests(self):
         self.login()
@@ -956,6 +1007,19 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(detail["event_types"], [{"type": "event", "event_count": 1}])
         unfiltered = self.request("GET", "/api/moderation/client?client_id=shared")[1]
         self.assertEqual(unfiltered["event_count"], 3)
+        multi = urlencode({"project_id": [first["id"], second["id"], first["id"]], "limit": 1}, doseq=True)
+        listing = self.request("GET", "/api/moderation/clients?" + multi)[1]
+        self.assertEqual(listing["total"], 2)
+        self.assertEqual(listing["clients"][0]["event_count"], 3)
+        self.assertEqual({project["id"] for project in listing["clients"][0]["projects"]},
+                         {first["id"], second["id"]})
+        self.assertEqual(self.request("GET", "/api/moderation/clients?" + multi + "&offset=1")[1]["clients"][0]["client_id"],
+                         "first-only")
+        detail = self.request("GET", "/api/moderation/client?" + multi + "&client_id=shared")[1]
+        self.assertEqual(detail["event_count"], 3)
+        self.assertEqual(detail["project_ids"], [first["id"], second["id"]])
+        self.assertEqual({item["type"] for item in detail["event_types"]}, {"request", "other", "event"})
+        self.assertEqual(self.request("GET", "/api/moderation/clients?" + multi + "&project_id=missing")[0], 404)
         self.request("PATCH", "/api/moderation/client", {"client_id": "shared", "banned": True})
         self.assertTrue(self.request("GET", detail_url)[1]["banned"])
         self.assertTrue(self.request("GET", first_url)[1]["clients"][0]["banned"])

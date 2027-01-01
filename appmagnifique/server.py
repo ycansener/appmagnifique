@@ -380,7 +380,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, (STATIC / "vendor" / file).read_bytes(), content_type=content_type)
         if method == "GET" and path in (
                 "/", "/projects", "/dashboards", "/events", "/incoming-requests", "/moderation",
-                "/app.js", "/dashboards.js", "/incoming-requests.js", "/moderation.js", "/charts.js", "/theme.js", "/style.css",
+                "/app.js", "/filters.js", "/dashboards.js", "/incoming-requests.js", "/moderation.js", "/charts.js", "/theme.js", "/style.css",
                 "/favicon.svg", "/icon.svg", "/logo.svg", "/logo-dark.svg", "/site.webmanifest"):
             file, content_type = {
                 "/": ("index.html", "text/html"),
@@ -393,6 +393,7 @@ class Handler(BaseHTTPRequestHandler):
                 "/dashboards.js": ("dashboards.js", "text/javascript"),
                 "/incoming-requests.js": ("incoming-requests.js", "text/javascript"),
                 "/moderation.js": ("moderation.js", "text/javascript"),
+                "/filters.js": ("filters.js", "text/javascript"),
                 "/charts.js": ("charts.js", "text/javascript"),
                 "/theme.js": ("theme.js", "text/javascript"),
                 "/style.css": ("style.css", "text/css"),
@@ -427,6 +428,18 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, {"ok": True}, self.cookie("", 0))
         if path in ("/api/moderation/clients", "/api/moderation/client"):
             return self.moderation_route(path, parse_qs(parsed.query))
+        if method == "GET" and path == "/api/filter-options":
+            with self.server.store.connect() as db:
+                types = {row[0] for row in db.execute("SELECT DISTINCT type FROM telemetry")}
+                for row in db.execute("SELECT allowed_event_types FROM projects"):
+                    types.update(json.loads(row[0]))
+                projects = db.execute("""SELECT r.project_id AS id,
+                    COALESCE(p.name, MAX(r.project_name), r.project_id) AS name
+                    FROM incoming_requests r LEFT JOIN projects p ON p.id = r.project_id
+                    WHERE r.project_id IS NOT NULL GROUP BY r.project_id ORDER BY name, r.project_id""").fetchall()
+                statuses = [row[0] for row in db.execute("SELECT DISTINCT status FROM incoming_requests ORDER BY status")]
+            return self.reply(200, {"event_types": sorted(types),
+                                    "incoming_projects": [dict(row) for row in projects], "statuses": statuses})
         if path == "/api/incoming-requests":
             if method != "GET":
                 raise APIError(405, "Use GET to inspect incoming requests.")
@@ -476,11 +489,13 @@ class Handler(BaseHTTPRequestHandler):
             raise APIError(405, "Use GET to list/view clients or PATCH to change a client's ban.")
         with self.server.store.connect() as db:
             db.execute("BEGIN IMMEDIATE" if method == "PATCH" else "BEGIN")
-            project_id = query.get("project_id", [""])[0] if method == "GET" else ""
-            if project_id and not db.execute("SELECT 1 FROM projects WHERE id = ?", (project_id,)).fetchone():
-                raise APIError(404, "Project not found.")
-            project_scope = " AND project_id = ?" if project_id else ""
-            project_params = [project_id] if project_id else []
+            project_params = list(dict.fromkeys(value for value in query.get("project_id", []) if value)) if method == "GET" else []
+            for project_id in project_params:
+                if not db.execute("SELECT 1 FROM projects WHERE id = ?", (project_id,)).fetchone():
+                    raise APIError(404, "Project not found.")
+            placeholders = ",".join("?" for _ in project_params)
+            project_scope = f" AND project_id IN ({placeholders})" if project_params else ""
+            project_id = project_params[0] if len(project_params) == 1 else None
             if method == "PATCH":
                 data = self.body()
                 if not isinstance(data, dict) or set(data) != {"client_id", "banned"} or type(data["banned"]) is not bool:
@@ -502,12 +517,12 @@ class Handler(BaseHTTPRequestHandler):
                     raise APIError(400, "Limit must be 1-100, offset a nonnegative integer, and search at most 256 characters.")
                 source = "SELECT DISTINCT client_id FROM telemetry WHERE client_id IS NOT NULL AND client_id != ''"
                 source += project_scope
-                if not project_id:
+                if not project_params:
                     source += " UNION SELECT client_id FROM client_bans"
                 clients = f"WITH clients AS ({source}) "
                 total = db.execute(clients + "SELECT COUNT(*) FROM clients WHERE instr(client_id, ?) > 0",
                                    [*project_params, search]).fetchone()[0]
-                join_scope = " AND t.project_id = ?" if project_id else ""
+                join_scope = f" AND t.project_id IN ({placeholders})" if project_params else ""
                 rows = db.execute(clients + f"""
                     SELECT c.client_id, COUNT(t.id) AS event_count,
                            MIN(t.received_at) AS first_received_at, MAX(t.received_at) AS last_received_at,
@@ -527,14 +542,15 @@ class Handler(BaseHTTPRequestHandler):
                         projects[project["client_id"]].append({"id": project["id"], "name": project["name"]})
                 result = {"clients": [{**dict(row), "banned": row["banned_at"] is not None,
                                        "projects": projects[row["client_id"]]} for row in rows],
-                          "total": total, "limit": limit, "offset": offset, "project_id": project_id or None}
+                          "total": total, "limit": limit, "offset": offset, "project_id": project_id,
+                          "project_ids": project_params}
             else:
                 client_id = self.validate_client_id(query.get("client_id", [""])[0])
                 row = db.execute(f"""SELECT COUNT(*) AS event_count, MIN(received_at) AS first_received_at,
                                     MAX(received_at) AS last_received_at FROM telemetry WHERE client_id = ? {project_scope}""",
                                  [client_id, *project_params]).fetchone()
                 ban = db.execute("SELECT banned_at FROM client_bans WHERE client_id = ?", (client_id,)).fetchone()
-                if not row["event_count"] and not ban and not (project_id and db.execute(
+                if not row["event_count"] and not ban and not (project_params and db.execute(
                         "SELECT 1 FROM telemetry WHERE client_id = ? LIMIT 1", (client_id,)).fetchone()):
                     raise APIError(404, "Client not found.")
                 types = db.execute(f"""SELECT type, COUNT(*) AS event_count FROM telemetry
@@ -542,7 +558,7 @@ class Handler(BaseHTTPRequestHandler):
                                    [client_id, *project_params]).fetchall()
                 result = {"client_id": client_id, **dict(row), "banned": ban is not None,
                           "banned_at": ban["banned_at"] if ban else None, "event_types": [dict(item) for item in types],
-                          "project_id": project_id or None}
+                          "project_id": project_id, "project_ids": project_params}
         return self.reply(200, result)
 
     def dashboard_folder_route(self, path):
@@ -849,10 +865,10 @@ class Handler(BaseHTTPRequestHandler):
     def telemetry(self, query):
         clauses, params = [], []
         for key, column in (("project_id", "t.project_id"), ("type", "t.type")):
-            value = query.get(key, [""])[0]
-            if value:
-                clauses.append(f"{column} = ?")
-                params.append(value)
+            values = list(dict.fromkeys(value for value in query.get(key, []) if value))
+            if values:
+                clauses.append(f"{column} IN ({','.join('?' for _ in values)})")
+                params.extend(values)
         try:
             limit = int(query.get("limit", ["50"])[0])
             before = int(query.get("before", ["0"])[0])
